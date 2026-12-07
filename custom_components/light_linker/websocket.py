@@ -531,6 +531,16 @@ def ws_targets_list(hass: HomeAssistant, connection: websocket_api.ActiveConnect
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     targets = []
+    # lamps that are only a segment of another lamp (Govee, WLED, Hue gradient)
+    lights_by_device: dict[str, list[er.RegistryEntry]] = {}
+    for item in ent_reg.entities.values():
+        if item.domain == "light" and item.device_id and item.disabled_by is None:
+            lights_by_device.setdefault(item.device_id, []).append(item)
+    segments: set[str] = set()
+    for items in lights_by_device.values():
+        main = [e for e in items if not (e.name or e.original_name)]
+        if len(items) > 1 and len(main) == 1:
+            segments.update(e.entity_id for e in items if e is not main[0])
     for domain in TARGET_DOMAINS:
         for state in hass.states.async_all(domain):
             entry = ent_reg.async_get(state.entity_id)
@@ -545,6 +555,7 @@ def ws_targets_list(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                     "name": state.name,
                     "domain": domain,
                     "area_id": _area_of(entry, dev_reg),
+                    "segment": state.entity_id in segments,
                     # model and maker make "ZBMINI" or "Sonoff" searchable
                     "model": " ".join(
                         str(v) for v in (

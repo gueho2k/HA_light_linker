@@ -2,7 +2,15 @@
 
 # Light Linker
 
-Verknüpft Taster und Schalter mit Lampen, Steckdosen und Garagentoren, dazu Bewegungs- und Präsenzmelder – ohne Automationen oder Node-RED-Flows. Version 0.6.4.
+Verknüpft Taster und Schalter mit Lampen, Steckdosen und Garagentoren, dazu Bewegungs- und Präsenzmelder – ohne Automationen oder Node-RED-Flows. Version 0.7.0.
+
+## Neu in 0.7.0
+
+- **Raum-Gruppen, die dem Raum folgen.** Eine Lichtgruppe kann jetzt „dem Raum folgen“: Jede Lampe, die in Home Assistant diesem Raum zugeordnet ist, gehört dazu, auch eine später umgezogene. Einzelne Lampen lassen sich ausnehmen, Geräte aus anderen Räumen dazunehmen. In der Zielauswahl gibt es dafür „Alle Lampen im Raum …“.
+- **Hinweis bei festen Gruppen:** Hat eine Gruppe einen Raum, zeigt Light Linker Lampen an, die neu in den Raum gekommen sind („Hinzufügen“ oder „Gruppe dem Raum folgen lassen“).
+- **Segmente zählen einmal:** Lampen mit eigenen Segment-Entitäten (Govee, WLED, Hue Gradient) werden bei Räumen nur über die Hauptlampe geschaltet und in den Listen nicht mehr einzeln aufgeführt.
+- **Szene, Skript oder Automation starten** als Aktion einer Taste (Automationen laufen ohne ihre Auslöser und Bedingungen).
+- **Oberfläche:** Beim Anlernen ist die gedrückte Taste gleich vorausgewählt; Tastenauswahl und Vorlagen brechen um statt abgeschnitten zu werden; das Tasterbild schiebt sich bei schmaler Ansicht nicht mehr über die Liste; leere Räume stehen nicht mehr in der Tasterliste; „Ganzer Bereich“ heißt jetzt „Alles im Raum“ und sagt, dass auch Steckdosen dazugehören.
 
 ## Neu in 0.6.4
 

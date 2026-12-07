@@ -170,8 +170,12 @@ GROUP_SCHEMA = vol.Schema(
         vol.Optional("id"): vol.Any(None, str),
         vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=80)),
         vol.Optional("area_id", default=None): vol.Any(None, cv.string),
+        # room group: all lamps of area_id belong to it, now and in future
+        vol.Optional("follow_area", default=False): bool,
+        # lamps of the room that stay out of a room group
+        vol.Optional("exclude", default=list): vol.All(cv.ensure_list, [cv.entity_id]),
         # entity ids and "group:<id>" for nested groups
-        vol.Required("members"): vol.All(
+        vol.Optional("members", default=list): vol.All(
             cv.ensure_list,
             [vol.Any(vol.Match(r"^group:[A-Za-z0-9_-]+$"), cv.entity_id)],
         ),
