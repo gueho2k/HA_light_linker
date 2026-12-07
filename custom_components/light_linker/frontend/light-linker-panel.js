@@ -40,13 +40,14 @@ const ACTIONS = [
   ["brightness", "Helligkeit setzen", "fester Wert", "light"],
   ["cycle_color_temp", "Farbtemperatur durchschalten", "Liste mit Reglern", "light"],
   ["cycle_color", "Farbe durchschalten", "Liste mit Farbwähler", "light"],
-  ["scene", "Szene", "scene.…", "other"],
+  ["scene", "Szene, Skript, Automation", "starten", "other"],
   ["cover_toggle", "Tor / Rollladen", "Impuls, nie wiederholt", "cover"],
   ["cover_open", "Öffnen", "", "cover"],
   ["cover_close", "Schließen", "", "cover"],
   ["cover_stop", "Stopp", "", "cover"],
   ["none", "Nichts", "Platz bleibt frei", "other"],
 ];
+const RUN_KIND = { scene: "Szene", script: "Skript", automation: "Automation", button: "Taste", input_button: "Taste" };
 const ACTION_LABEL = Object.fromEntries(ACTIONS.map(([id, label]) => [id, label]));
 const RAMP_ACTIONS = new Set(["ramp_up", "ramp_down", "ramp_alt"]);
 const HOLD_EVENTS = new Set(["hold", "hold_up", "hold_down"]);
@@ -768,6 +769,12 @@ class LightLinkerPanel extends HTMLElement {
             // any message of a device identifies it, also "pressed down" without a meaning of its own
             this._stopLearn();
             this._openSource(c.adapter === "zha" ? `zha:${c.device_ieee}` : `${c.adapter}:${c.entity_id}`);
+            // the key that was pressed is the one to set up
+            const st = this._state.setup;
+            if (st && c.button != null && this._setupKeys(st.key).some((k) => k.button === String(c.button))) {
+              st.button = String(c.button);
+              this._render();
+            }
             return;
           }
           const key = `${c.adapter}|${this._ident(c)}|${c.button ?? ""}`;
@@ -979,8 +986,12 @@ class LightLinkerPanel extends HTMLElement {
     const subs = g.members.filter((m) => m.startsWith("group:")).map((m) => this._group(m.slice(6))?.name).filter(Boolean);
     const direct = g.members.filter((m) => !m.startsWith("group:")).length;
     const parts = [...subs];
-    if (direct) parts.push(direct === 1 ? "1 Gerät" : `${direct} Geräte`);
-    return `Lichtgruppe · ${parts.join(" + ")}${g.on ? ` · ${g.on} an` : ""}`;
+    if (g.follow_area) {
+      const n = (g.entities || []).length;
+      parts.unshift(`alle Lampen im Raum (${n})`);
+    } else if (direct) parts.push(direct === 1 ? "1 Gerät" : `${direct} Geräte`);
+    if ((g.missing || []).length) parts.push(`${g.missing.length} neu im Raum`);
+    return `${g.follow_area ? "Raum-Gruppe" : "Lichtgruppe"} · ${parts.join(" + ")}${g.on ? ` · ${g.on} an` : ""}`;
   }
 
   _groupEditing() {
@@ -1011,7 +1022,9 @@ class LightLinkerPanel extends HTMLElement {
 
   async _saveGroup(group, message) {
     try {
-      const r = await this._ws("groups/save", { group: { id: group.id || undefined, name: group.name, area_id: group.area_id || null, members: group.members } });
+      const r = await this._ws("groups/save", {
+        group: { id: group.id || undefined, name: group.name, area_id: group.area_id || null, follow_area: Boolean(group.follow_area), exclude: group.exclude || [], members: group.members },
+      });
       await this._reload();
       this._state.selTarget = `grp:${r.group.id}`;
       this._state.groupDraft = null;
@@ -1045,14 +1058,15 @@ class LightLinkerPanel extends HTMLElement {
       this._render();
       return;
     }
-    if (g.members.length === 1) return this._flash("Eine Gruppe braucht mindestens ein Gerät. Lösche sie stattdessen.", true);
+    if (g.members.length === 1 && !g.follow_area) return this._flash("Eine Gruppe braucht mindestens ein Gerät. Lösche sie stattdessen.", true);
     this._saveGroup({ ...g, members: g.members.filter((m) => m !== member) });
   }
 
   _createGroup() {
     const g = this._state.groupDraft;
     if (!g.name.trim()) return this._flash("Gib der Gruppe einen Namen.", true);
-    if (!g.members.length) return this._flash("Füge mindestens ein Gerät hinzu.", true);
+    if (g.follow_area && !g.area_id) return this._flash("Wähle den Raum, dem die Gruppe folgen soll.", true);
+    if (!g.members.length && !g.follow_area) return this._flash("Füge mindestens ein Gerät hinzu.", true);
     this._saveGroup(g, `Lichtgruppe „${g.name}“ angelegt.`);
   }
 
@@ -1079,6 +1093,53 @@ class LightLinkerPanel extends HTMLElement {
     }
   }
 
+  /** Lamps of a room as the panel knows them (segments of one lamp count once). */
+  _roomLamps(areaId) {
+    if (!areaId) return [];
+    const lamps = this._state.targets.filter((t) => t.area_id === areaId && t.entity_id.startsWith("light.") && !/segment\s*\d+$/i.test(t.name || ""));
+    return lamps.map((t) => t.entity_id);
+  }
+
+  /** Change a group's room settings: drafts change in place, saved groups are saved. */
+  _groupRoom(change) {
+    const g = this._groupEditing();
+    if (!g) return;
+    const next = { ...g, ...change };
+    if (!g.id) {
+      Object.assign(g, change);
+      this._render();
+      return;
+    }
+    this._saveGroup(next, change.follow_area === true ? `„${g.name}“ folgt jetzt dem Raum.` : "Gespeichert.");
+  }
+
+  _renderGroupRoom(g, area) {
+    const areas = this._state.areas || [];
+    const sel = g.area_id || area || "";
+    const select = `<select data-action="group-area" aria-label="Raum der Gruppe">
+        <option value="" ${sel ? "" : "selected"}>– kein Raum –</option>
+        ${areas.map((a) => `<option value="${esc(a.area_id)}" ${a.area_id === sel ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+      </select>`;
+    const follow = `<label class="check"><input type="checkbox" data-action="group-follow" ${g.follow_area ? "checked" : ""} ${sel ? "" : "disabled"}>
+        <span><b>Folgt dem Raum</b> – jede Lampe, die in Home Assistant diesem Raum zugeordnet ist, gehört dazu. Ziehst du eine Lampe um, passt sich die Gruppe von selbst an.</span></label>`;
+    let body = "";
+    if (g.follow_area && sel) {
+      const exclude = g.exclude || [];
+      const lamps = [...new Set([...this._roomLamps(sel), ...exclude])];
+      body = `<div class="evs members-edit">${lamps
+        .map((e) => {
+          const out = exclude.includes(e);
+          return `<button class="ev ${out ? "off" : ""}" data-action="group-exclude" data-value="${esc(e)}" aria-pressed="${!out}" title="${out ? "wieder aufnehmen" : "aus der Gruppe nehmen"}">${out ? "⊘ " : ""}${esc(this._entityName(e))}${out ? "" : ` <b>${esc(this._stateText(e))}</b>`}</button>`;
+        })
+        .join("") || `<span class="hint">Im Raum sind noch keine Lampen.</span>`}</div>
+        <p class="hint">Antippen nimmt eine Lampe aus der Gruppe (⊘) oder wieder auf. Oben kannst du zusätzlich Geräte aus anderen Räumen dazunehmen.</p>`;
+    } else if ((g.missing || []).length) {
+      body = `<div class="roomhint"><b>Neu im Raum ${esc(this._areaName(sel))}:</b> ${g.missing.map((e) => esc(this._entityName(e))).join(", ")} ${g.missing.length === 1 ? "gehört" : "gehören"} noch nicht zur Gruppe.
+        <div class="row-end"><button class="ghost" data-action="group-add-missing">Hinzufügen</button><button class="primary" data-action="group-follow-on">Gruppe dem Raum folgen lassen</button></div></div>`;
+    }
+    return `<h3 class="sec">Raum</h3><div class="row">${select}</div>${follow}${body}`;
+  }
+
   _renderGroup(id) {
     const s = this._state;
     const isNew = id === "new";
@@ -1098,7 +1159,7 @@ class LightLinkerPanel extends HTMLElement {
     const head = isNew
       ? `<label class="title-wrap"><span class="lbl">Name der Lichtgruppe</span><input class="title" data-scope="groupdraft" data-bind="name" value="${esc(g.name)}" placeholder="z. B. Kellerlicht 1"></label>`
       : `<div class="pane-title"><h2><span class="gico big" aria-hidden="true">▦</span>${esc(g.name)}<button class="icon" data-action="group-rename" data-value="${esc(id)}" aria-label="Gruppe umbenennen" title="Umbenennen">✎</button></h2>
-          <p class="sub">${esc(`Lichtgruppe · ${entities.length} Geräte · ${g.on ? `${g.on} an` : "alle aus"} · ${this._areaName(area)}`)}</p></div>`;
+          <p class="sub">${esc(`${g.follow_area ? "Raum-Gruppe" : "Lichtgruppe"} · ${entities.length === 1 ? "1 Gerät" : `${entities.length} Geräte`} · ${g.on ? `${g.on} an` : "alle aus"} · ${this._areaName(area)}`)}</p></div>`;
     let rest = "";
     if (!isNew) {
       const ancestors = this._groupAncestors(id);
@@ -1146,8 +1207,9 @@ class LightLinkerPanel extends HTMLElement {
     }
     return `<section class="pane" aria-label="Lichtgruppe">
       <div class="pane-head">${this._narrow ? `<button class="icon" data-action="back" aria-label="Zurück">‹</button>` : ""}${head}</div>
-      <h3 class="sec">Gehört dazu</h3>
-      <div class="evs members-edit">${memberChips || `<span class="hint">Noch leer.</span>`}</div>
+      ${this._renderGroupRoom(g, area)}
+      <h3 class="sec">${g.follow_area ? "Zusätzlich dabei" : "Gehört dazu"}</h3>
+      <div class="evs members-edit">${memberChips || `<span class="hint">${g.follow_area ? "Nur die Lampen des Raums." : "Noch leer."}</span>`}</div>
       ${this._comboHtml("grp-member", "Lampe, Steckdose oder Lichtgruppe hinzufügen …")}
       <p class="hint">Eine Lichtgruppe darf andere Gruppen enthalten (z. B. „Kellerlicht gesamt“ = Kellerlicht 1 + 2). Änderst du die Mitglieder, gilt das sofort für alle Taster, die die Gruppe schalten.</p>
       ${isNew ? `<div class="row-end"><button class="ghost" data-action="view" data-value="geraete">Abbrechen</button><button class="primary" data-action="group-create">Anlegen</button></div>` : rest}
@@ -1457,7 +1519,7 @@ class LightLinkerPanel extends HTMLElement {
     const t = dlg.b.targets;
     if (dlg.b.action !== "none" && dlg.b.action !== "scene" && !hasTargets(t))
       return this._flash("Wähle, was geschaltet werden soll.", true);
-    if (dlg.b.action === "scene" && !dlg.b.scene) return this._flash("Gib eine Szene an.", true);
+    if (dlg.b.action === "scene" && !dlg.b.scene) return this._flash("Wähle eine Szene, ein Skript oder eine Automation.", true);
     const [adapter, ident] = [dlg.key.split(":")[0], dlg.key.slice(dlg.key.indexOf(":") + 1)];
     const source = { adapter, entity_id: adapter === "zha" ? null : ident, device_ieee: adapter === "zha" ? ident : null, button: null, mode: "button" };
     try {
@@ -1554,7 +1616,7 @@ class LightLinkerPanel extends HTMLElement {
         chosen.group_id = [...chosen.group_id, ...forbidden];
       }
       const items = s.targets
-        .filter((t) => allowed.includes(t.domain) && !chosen.entity_id.includes(t.entity_id))
+        .filter((t) => allowed.includes(t.domain) && !chosen.entity_id.includes(t.entity_id) && (id === "find-target" || !t.segment))
         .map((t) => ({
           value: `entity:${t.entity_id}`,
           label: t.name,
@@ -1572,8 +1634,13 @@ class LightLinkerPanel extends HTMLElement {
       }
       if (id !== "find-target" && id !== "grp-member" && !(id === "target" && s.draft.profile === "gate")) {
         for (const a of s.areas) {
+          // "all lamps of the room" as a room group that follows the room
+          const roomGroup = (s.groups || []).find((g) => g.follow_area && g.area_id === a.area_id && !(g.exclude || []).length && !g.members.length);
+          if (!roomGroup && this._roomLamps(a.area_id).length) {
+            items.push({ value: `roomgroup:${a.area_id}`, label: `Alle Lampen im Raum ${a.name}`, sub: "Raum-Gruppe: später hinzugekommene Lampen schaltet sie automatisch mit", area: a.name, near: a.area_id === near, kind: "Raum", isArea: true });
+          }
           if (chosen.area_id.includes(a.area_id)) continue;
-          items.push({ value: `area:${a.area_id}`, label: `Ganzer Bereich ${a.name}`, sub: "alle Lampen und Schalter im Raum", area: a.name, near: a.area_id === near, kind: "Bereich", isArea: true });
+          items.push({ value: `area:${a.area_id}`, label: `Alles im Raum ${a.name}`, sub: "Lampen, Steckdosen und Schalter – auch später hinzugekommene", area: a.name, near: a.area_id === near, kind: "Bereich", isArea: true });
         }
       }
       return items;
@@ -1692,9 +1759,21 @@ class LightLinkerPanel extends HTMLElement {
     this._combo = null;
   }
 
-  _pickCombo(item) {
+  async _pickCombo(item) {
     const id = this._combo.id;
     const s = this._state;
+    if (item.value.startsWith("roomgroup:")) {
+      // make the room group once, then use it like any other group
+      const areaId = item.value.slice(10);
+      try {
+        const r = await this._ws("groups/save", { group: { name: `${this._areaName(areaId)} – alle Lampen`, area_id: areaId, follow_area: true, exclude: [], members: [] } });
+        const fresh = await this._ws("groups/list");
+        s.groups = fresh.groups;
+        item = { ...item, value: `group:${r.group.id}` };
+      } catch (err) {
+        return this._flash(`Raum-Gruppe nicht angelegt: ${err.message}`, true);
+      }
+    }
     const addTarget = (targets) => {
       if (item.value.startsWith("group:")) {
         targets.group_id = targets.group_id || [];
@@ -2052,6 +2131,20 @@ class LightLinkerPanel extends HTMLElement {
       case "group-delete":
         this._deleteGroup(value);
         break;
+      case "group-follow-on":
+        this._groupRoom({ follow_area: true, area_id: this._groupEditing()?.area_id });
+        break;
+      case "group-add-missing": {
+        const g = this._groupEditing();
+        this._saveGroup({ ...g, members: [...g.members, ...(g.missing || []).filter((e) => !g.members.includes(e))] }, "Hinzugefügt.");
+        break;
+      }
+      case "group-exclude": {
+        const g = this._groupEditing();
+        const ex = g.exclude || [];
+        this._groupRoom({ exclude: ex.includes(value) ? ex.filter((e) => e !== value) : [...ex, value] });
+        break;
+      }
       case "setup-remove":
         s.setup.targets.entity_id = s.setup.targets.entity_id.filter((e) => e !== value);
         s.setup.targets.area_id = s.setup.targets.area_id.filter((a) => a !== value);
@@ -2144,6 +2237,14 @@ class LightLinkerPanel extends HTMLElement {
   }
 
   _onChange(ev) {
+    if (ev.target.dataset.action === "group-follow") {
+      this._groupRoom({ follow_area: ev.target.checked, area_id: this._groupEditing()?.area_id || this.shadowRoot.querySelector('select[data-action="group-area"]')?.value || null });
+      return;
+    }
+    if (ev.target.dataset.action === "group-area") {
+      this._groupRoom({ area_id: ev.target.value || null, ...(ev.target.value ? {} : { follow_area: false }) });
+      return;
+    }
     if (ev.target.dataset.durUnit) {
       // seconds <-> minutes: the number stays, its meaning changes
       const path = ev.target.dataset.durUnit;
@@ -2291,13 +2392,14 @@ class LightLinkerPanel extends HTMLElement {
     for (const g of s.groups || []) for (const e of g.entities || []) bound.add(e);
     const idle = new Map();
     for (const t of s.targets || []) {
-      if (t.domain !== "light" || bound.has(t.entity_id)) continue;
+      if (t.domain !== "light" || t.segment || bound.has(t.entity_id)) continue;
       const area = this._areaName(t.area_id);
       if (!groups.has(area)) groups.set(area, []);
       if (!idle.has(area)) idle.set(area, []);
       idle.get(area).push(t.entity_id);
     }
-    const sorted = [...groups.entries()].sort(([a], [b]) => (a === "Ohne Raum") - (b === "Ohne Raum") || a.localeCompare(b, "de"));
+    // rooms without a remote stay out of the remote list
+    const sorted = [...groups.entries()].filter(([, ks]) => ks.length).sort(([a], [b]) => (a === "Ohne Raum") - (b === "Ohne Raum") || a.localeCompare(b, "de"));
     const motion = s.links.filter((l) => l.profile === "motion");
     const learn = `<button class="add" data-action="new-source">+ Taster einrichten</button>`;
     const dups = this._dupCount();
@@ -2532,7 +2634,7 @@ class LightLinkerPanel extends HTMLElement {
           const opts = [...keys.map((k) => [k.button, k.label]), [null, "alle Tasten"]];
           return `<div>
           <span class="lbl">Für welche Taste?</span>
-          <div class="seg" role="radiogroup" aria-label="Taste">
+          <div class="seg wrap" role="radiogroup" aria-label="Taste">
             ${opts.map(([v, label]) => `<button role="radio" aria-checked="${(st.button ?? null) === v}" class="${(st.button ?? null) === v ? "on" : ""}" data-action="setup-button" data-value="${esc(v ?? "")}">${esc(label)}</button>`).join("")}
           </div>
           <p class="hint">${st.button == null ? "Alle Tasten schalten dasselbe. Einzelne Tasten lassen sich danach trotzdem anders belegen." : "Die anderen Tasten bleiben frei für weitere Ziele."}</p>
@@ -2540,7 +2642,7 @@ class LightLinkerPanel extends HTMLElement {
         })()}
         <div>
           <span class="lbl">Vorlage</span>
-          <div class="seg" role="radiogroup" aria-label="Vorlage">
+          <div class="seg wrap" role="radiogroup" aria-label="Vorlage">
             ${profiles.map((p) => `<button role="radio" aria-checked="${st.profile === p.id}" class="${st.profile === p.id ? "on" : ""}" data-action="setup-profile" data-value="${p.id}">${p.label}</button>`).join("")}
           </div>
           <p class="hint">${esc(profiles.find((p) => p.id === st.profile)?.hint || "")}</p>
@@ -2666,7 +2768,7 @@ class LightLinkerPanel extends HTMLElement {
     for (const g of s.groups || []) for (const e of g.entities || []) bound.add(e);
     const idle = new Map();
     for (const t of s.targets || []) {
-      if (t.domain !== "light" || bound.has(t.entity_id)) continue;
+      if (t.domain !== "light" || t.segment || bound.has(t.entity_id)) continue;
       const area = this._areaName(t.area_id);
       if (!groups.has(area)) groups.set(area, []);
       if (!idle.has(area)) idle.set(area, []);
@@ -3071,9 +3173,14 @@ class LightLinkerPanel extends HTMLElement {
     if (b.action === "brightness")
       return `<div class="field"><label><span class="lbl">Helligkeit</span><span class="row">${num("brightness_pct", b.brightness_pct ?? 100, 'min="1" max="100"')} %</span></label></div>`;
     if (b.action === "scene")
-      return `<div class="field"><label><span class="lbl">Szene</span>
-        <input list="scene-list" data-scope="dlg" data-type="nullable" data-bind="b.scene" value="${esc(b.scene || "")}" placeholder="scene.…">
-        <datalist id="scene-list">${Object.keys(this._hass.states).filter((e) => e.startsWith("scene.")).map((e) => `<option value="${esc(e)}">${esc(this._entityName(e))}</option>`).join("")}</datalist></label></div>`;
+      return `<div class="field"><label><span class="lbl">Was soll starten?</span>
+        <input list="scene-list" data-scope="dlg" data-type="nullable" data-bind="b.scene" value="${esc(b.scene || "")}" placeholder="Szene, Skript oder Automation – Name oder ID">
+        <datalist id="scene-list">${Object.keys(this._hass.states)
+          .filter((e) => /^(scene|script|automation|button|input_button)\./.test(e))
+          .sort()
+          .map((e) => `<option value="${esc(e)}">${esc(`${RUN_KIND[e.split(".")[0]]}: ${this._entityName(e)}`)}</option>`)
+          .join("")}</datalist></label>
+        <p class="hint">Eine Automation startet sofort ihre Aktionen, ihre Auslöser und Bedingungen werden übergangen. Ein Skript bekommt keine Felder mit.</p></div>`;
     if (b.action === "cycle_color_temp" || b.action === "cycle_color") return this._renderCycle(b);
     if (RAMP_ACTIONS.has(b.action)) return this._renderRamp(b);
     return "";
@@ -3513,7 +3620,8 @@ const STYLES = `
   h3.sec { font-size: 15px; font-weight: 500; margin: 28px 0 10px; }
   .ghost { min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--ll-line); background: none; cursor: pointer; font-size: 14px; }
   .ghost:hover { border-color: var(--ll-accent); }
-  .device-body { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 18px; align-items: flex-start; }
+  .device-body { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 18px; align-items: flex-start; container-type: inline-size; }
+  @container (max-width: 560px) { .device-fig { flex-basis: 100%; position: static; } }
   .device-fig { margin: 0; flex: 0 0 210px; display: flex; flex-direction: column; align-items: center; gap: 10px; position: sticky; top: 12px; }
   .device-fig figcaption { font-size: 12px; color: var(--secondary-text-color); text-align: center; line-height: 1.4; }
   svg.device { overflow: visible; }
@@ -3657,6 +3765,10 @@ const STYLES = `
   .gico.big { font-size: 20px; }
   .chip.grp { border-color: var(--ll-accent); }
   .ev.grp { border-color: var(--ll-accent); }
+  .ev.off { opacity: .55; text-decoration: line-through; }
+  label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 8px 0; line-height: 1.4; cursor: pointer; }
+  label.check input { margin-top: 3px; }
+  .roomhint { margin: 8px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--ll-accent); background: var(--ll-card); font-size: 14px; line-height: 1.4; }
   .ev small { color: var(--secondary-text-color); font-weight: 400; }
   .members-edit { margin-bottom: 4px; }
   .row-start { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -3794,7 +3906,7 @@ const STYLES = `
 // An open Home Assistant tab may still hold an older version of this panel
 // (HA was restarted after an update without reloading the page). A custom
 // element cannot be defined twice, so reload the page once to get the new one.
-const LL_VERSION = "0.6.4";
+const LL_VERSION = "0.7.0";
 const existing = customElements.get("light-linker-panel");
 if (!existing) {
   LightLinkerPanel.version = LL_VERSION;

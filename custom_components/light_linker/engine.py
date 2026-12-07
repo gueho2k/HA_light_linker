@@ -359,10 +359,20 @@ class Engine:
             elif member.split(".", 1)[0] not in TARGET_DOMAINS:
                 raise vol.Invalid(f"{member} lässt sich nicht schalten")
             members.append(member)
-        if not members:
+        follow = bool(clean["follow_area"] and clean["area_id"])
+        if clean["follow_area"] and not clean["area_id"]:
+            raise vol.Invalid("Eine Raum-Gruppe braucht einen Raum.")
+        if not members and not follow:
             raise vol.Invalid("Eine Gruppe braucht mindestens ein Gerät.")
         is_new = group_id not in self.store.groups
-        group = {"id": group_id, "name": clean["name"], "area_id": clean["area_id"], "members": members}
+        group = {
+            "id": group_id,
+            "name": clean["name"],
+            "area_id": clean["area_id"],
+            "follow_area": follow,
+            "exclude": clean["exclude"] if follow else [],
+            "members": members,
+        }
         self.store.groups[group_id] = group
         adopted = self._adopt_group(group_id) if is_new else []
         self._restart_users(self._links_using_group(group_id))
@@ -376,7 +386,7 @@ class Engine:
         """
         members = set(self.group_members(group_id))
         direct = [m for m in self.store.groups[group_id]["members"] if not m.startswith("group:")]
-        if len(members) < 2 or len(direct) != len(members):
+        if self.store.groups[group_id].get("follow_area") or len(members) < 2 or len(direct) != len(members):
             return []  # only plain device groups are taken over automatically
         changed: list[str] = []
         for link in self.links.values():
@@ -455,10 +465,17 @@ class Engine:
         for group in self.store.groups.values():
             members = self.group_members(group["id"])
             on = [e for e in members if (st := self.hass.states.get(e)) and st.state in (STATE_ON, "open")]
+            # lamps of the group's room that a fixed group does not contain (moved in later)
+            missing: list[str] = []
+            if group.get("area_id") and not group.get("follow_area"):
+                missing = [e for e in self.area_lights(group["area_id"]) if e not in members]
             result.append(
                 {
+                    "follow_area": False,
+                    "exclude": [],
                     **group,
                     "entities": members,
+                    "missing": missing,
                     "on": len(on),
                     "used_by": [self.links[lid].name for lid in self._links_using_group(group["id"])],
                     "parents": [g["name"] for g in self.store.groups.values() if f"group:{group['id']}" in g["members"]],
@@ -1004,7 +1021,17 @@ class Engine:
                 link, lights, {"rgb_color": values[idx]["rgb"], "transition": link.options["transition"]}, context
             )
         elif action == ActionType.SCENE and binding.get("scene"):
-            await self._call("scene", "turn_on", [binding["scene"]], None, context)
+            # scene, script or automation: start it
+            run = binding["scene"]
+            domain = run.split(".", 1)[0]
+            if domain == "automation":
+                await self._call("automation", "trigger", [run], None, context)
+            elif domain in ("script", "scene"):
+                await self._call(domain, "turn_on", [run], None, context)
+            elif domain in ("button", "input_button"):
+                await self._call(domain, "press", [run], None, context)
+            else:
+                _LOGGER.warning("%s: %s lässt sich nicht starten", link.name, run)
         elif action == ActionType.COVER_TOGGLE:
             await self._gate(link, covers, switches, context)
         elif action in (ActionType.COVER_OPEN, ActionType.COVER_CLOSE, ActionType.COVER_STOP):
@@ -1650,12 +1677,62 @@ class Engine:
         if group is None or group_id in _seen:
             return []
         result: list[str] = []
+        if group.get("follow_area") and group.get("area_id"):
+            exclude = set(group.get("exclude", []))
+            result.extend(e for e in self.area_lights(group["area_id"]) if e not in exclude)
         for member in group["members"]:
             if member.startswith("group:"):
                 found = self.group_members(member[6:], _seen | {group_id})
             else:
                 found = [member]
             result.extend(e for e in found if e not in result)
+        return result
+
+    @callback
+    def area_lights(self, area_id: str) -> list[str]:
+        """The lamps of a room as they are right now (one entity per lamp)."""
+        return self._area_entities(area_id, ("light",))
+
+    @callback
+    def _area_entities(self, area_id: str, domains: tuple[str, ...] | set[str]) -> list[str]:
+        """Switchable entities of an area, devices in it included.
+
+        A lamp that brings extra light entities for its segments (Govee, WLED,
+        Hue gradient) counts once: only its main entity is switched.
+        """
+        ent_reg = er.async_get(self.hass)
+        dev_reg = dr.async_get(self.hass)
+
+        def _ok(entry: er.RegistryEntry) -> bool:
+            return (
+                entry.domain in domains
+                and entry.platform != DOMAIN
+                and entry.disabled_by is None
+                and entry.hidden_by is None
+                and entry.entity_category is None
+            )
+
+        found: list[er.RegistryEntry] = [e for e in er.async_entries_for_area(ent_reg, area_id) if _ok(e)]
+        for device in dr.async_entries_for_area(dev_reg, area_id):
+            found.extend(
+                e for e in er.async_entries_for_device(ent_reg, device.id)
+                if e.area_id is None and _ok(e)
+            )
+        by_device: dict[str, list[er.RegistryEntry]] = {}
+        for entry in found:
+            if entry.device_id and entry.domain == "light":
+                by_device.setdefault(entry.device_id, []).append(entry)
+        skip: set[str] = set()
+        for entries in by_device.values():
+            if len(entries) < 2:
+                continue
+            main = [e for e in entries if not (e.name or e.original_name)]
+            if len(main) == 1:
+                skip.update(e.entity_id for e in entries if e is not main[0])
+        result: list[str] = []
+        for entry in found:
+            if entry.entity_id not in skip and entry.entity_id not in result:
+                result.append(entry.entity_id)
         return result
 
     @callback
@@ -1666,28 +1743,8 @@ class Engine:
                 result.append(entity_id)
         for group_id in targets.get("group_id", []):
             result.extend(e for e in self.group_members(group_id) if e not in result)
-        areas = targets.get("area_id", [])
-        if not areas:
-            return result
-        ent_reg = er.async_get(self.hass)
-        dev_reg = dr.async_get(self.hass)
-
-        def _ok(entry: er.RegistryEntry) -> bool:
-            return (
-                entry.domain in TARGET_DOMAINS
-                and entry.disabled_by is None
-                and entry.hidden_by is None
-                and entry.entity_category is None
-            )
-
-        for area_id in areas:
-            for entry in er.async_entries_for_area(ent_reg, area_id):
-                if _ok(entry) and entry.entity_id not in result:
-                    result.append(entry.entity_id)
-            for device in dr.async_entries_for_area(dev_reg, area_id):
-                for entry in er.async_entries_for_device(ent_reg, device.id):
-                    if entry.area_id is None and _ok(entry) and entry.entity_id not in result:
-                        result.append(entry.entity_id)
+        for area_id in targets.get("area_id", []):
+            result.extend(e for e in self._area_entities(area_id, TARGET_DOMAINS) if e not in result)
         return result
 
     def _name(self, entity_id: str) -> str:
@@ -1746,8 +1803,28 @@ class Engine:
                 return
         if data["action"] in ("create", "remove"):
             self.async_update_issues()
+        if data["action"] != "update" or "area_id" in data.get("changes", {}):
+            self._rooms_changed()
 
     @callback
     def _handle_device_update(self, event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
         if event.data["action"] in ("create", "remove"):
             self.async_update_issues()
+        if event.data["action"] != "update" or "area_id" in event.data.get("changes", {}):
+            self._rooms_changed()
+
+    @callback
+    def _rooms_changed(self) -> None:
+        """A lamp moved to another room: links that switch rooms pick it up now."""
+        follow = {gid for gid, g in self.store.groups.items() if g.get("follow_area")}
+        wanted = follow | {g for g in self.store.groups if self._group_refs(g) & follow}
+        users = [
+            link.id for link in self.links.values()
+            if any(
+                spec.get("area_id") or set(spec.get("group_id", [])) & wanted
+                for spec in self._all_target_specs(link)
+            )
+        ]
+        if users:
+            self._restart_users(users)
+            self._sync_motion()
