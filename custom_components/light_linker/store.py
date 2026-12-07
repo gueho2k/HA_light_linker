@@ -51,6 +51,8 @@ class LinkStore:
         self.seen_buttons: dict[str, list[str]] = {}
         # Light Linker groups: id -> {id, name, area_id, members}
         self.groups: dict[str, dict[str, Any]] = {}
+        # remotes drawn by the user (Tastereditor): id -> device entry
+        self.custom_devices: dict[str, dict[str, Any]] = {}
         # source key -> readable name given in the panel
         self.aliases: dict[str, str] = {}
         # motion sensor -> learned on-periods and pauses (calibration.py)
@@ -78,6 +80,9 @@ class LinkStore:
         self.aliases = dict(data.get("aliases", {}))
         self.sensor_stats = dict(data.get("sensor_stats", {}))
         self.groups = {g["id"]: g for g in data.get("groups", []) if isinstance(g, dict) and g.get("id")}
+        self.custom_devices = {
+            d["id"]: d for d in data.get("custom_devices", []) if isinstance(d, dict) and d.get("id")
+        }
 
     def async_schedule_save(self) -> None:
         """Save soon (debounced)."""
@@ -94,6 +99,7 @@ class LinkStore:
             "external": self.external,
             "seen_buttons": self.seen_buttons,
             "groups": list(self.groups.values()),
+            "custom_devices": list(self.custom_devices.values()),
             "aliases": self.aliases,
             "sensor_stats": self.stats_provider() if self.stats_provider else self.sensor_stats,
         }

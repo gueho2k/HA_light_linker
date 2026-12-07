@@ -2,7 +2,21 @@
 
 # Light Linker
 
-Verknüpft Taster und Schalter mit Lampen, Steckdosen und Garagentoren, dazu Bewegungs- und Präsenzmelder – ohne Automationen oder Node-RED-Flows. Version 0.7.0.
+Verknüpft Taster und Schalter mit Lampen, Steckdosen und Garagentoren, dazu Bewegungs- und Präsenzmelder – ohne Automationen oder Node-RED-Flows. Version 0.8.0.
+
+## Neu in 0.8.0
+
+Grundsatz: Was Lampe, Gerät oder Integration schon können, nutzt Light Linker. Was fehlt, ergänzt es (wie Doppel- und Dreifachklick).
+
+- **Raumliste an der Taste.** In der Zielauswahl steht pro Raum „Raum … “. Er öffnet eine Liste aller Lampen und Geräte des Raums zum Abhaken. Lampen sind vorausgewählt, Steckdosen nicht. Mit „Neue Lampen im Raum automatisch dazunehmen“ schaltet die Taste auch Lampen, die später in den Raum ziehen.
+- **Effekt oder Szene.** Die Aktion bietet an, was die Lampen selbst mitbringen (Effektliste, z. B. Hue „candle“) und was ihre Integration als Szene anbietet (z. B. Govee-Szenen über die Szenen-Auswahl). Gut für Weihnachtsbaum und LED-Streifen.
+- **Farbschleife** für jede Farblampe: Regenbogen oder eigene Farbfolge (warm, kühl, Weihnachten). Lampen mit eigener Farbschleife bekommen einen Befehl, alle anderen blenden Schritt für Schritt weich über. Nochmal drücken stoppt.
+- **Streifen-Muster:** Regenbogen, Verlauf oder eine Farbe über die Segmente eines LED-Streifens. Segmente werden automatisch erkannt.
+- **Weißton nach Tageszeit** (Feineinstellungen): beim Einschalten warm am Abend, kühler am Tag nach dem Sonnenstand; auf Wunsch werden eingeschaltete Lampen alle 5 Minuten nachgeführt, bis jemand sie von Hand ändert.
+- **Tastereditor „Aussehen & Tasten“** (feste Formen): Form wählen (Hochkant, Wippe, Raster, rund, Drehrad), Tasten beschriften und jeder Taste die Meldungen des Geräts zuordnen, per Drücken oder aus der Liste. Das Drehrad hat „links drehen“, „rechts drehen“ und „drücken“; jede Raste ist ein Schritt. Bestehende Belegungen bleiben auf ihren Tasten.
+- **Dimmer-Vorlage** für Fernbedienungen mit I, +, − und O: I an, O aus, + und − dimmen.
+- **Ruhigere Tasterseite:** Pro Taste stehen die belegten Zeilen, freie Möglichkeiten hinter „+ … belegen“. Technische Ereignisnamen nur noch als Tooltip. Name, Ein/Aus-Schalter und Dashboard-Taste unter „Erweitert“.
+- **Bewegungsmelder:** „Pausieren, solange … an ist“ als Auswahlliste statt Texteingabe.
 
 ## Neu in 0.7.0
 

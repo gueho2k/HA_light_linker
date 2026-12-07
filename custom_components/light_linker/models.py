@@ -28,6 +28,7 @@ from .const import (
 # Validation schemas (used by the WebSocket API and when loading the store)
 # ---------------------------------------------------------------------------
 
+_COLOR_LIST_RGB = [vol.All([vol.All(vol.Coerce(int), vol.Range(0, 255))], vol.Length(3, 3))]
 _COLOR_LIST = [
     vol.Schema(
         {
@@ -125,6 +126,13 @@ OPTIONS_SCHEMA = vol.Schema(
         # on_brightness_pct (or 100 %) instead. 0 = off.
         vol.Optional("min_on_pct", default=5): vol.All(vol.Coerce(int), vol.Range(0, 50)),
         vol.Optional("transition", default=0.4): vol.All(vol.Coerce(float), vol.Range(0, 10)),
+        # white tone follows the sun when switched on (and, if follow, while on)
+        vol.Optional("daylight", default=dict): vol.Schema({
+            vol.Optional("enabled", default=False): bool,
+            vol.Optional("warm_k", default=2200): vol.All(vol.Coerce(int), vol.Range(1500, 6500)),
+            vol.Optional("cold_k", default=4500): vol.All(vol.Coerce(int), vol.Range(2000, 9000)),
+            vol.Optional("follow", default=False): bool,
+        }),
         vol.Optional("toggle_mode", default=ToggleMode.ANY_ON): vol.Coerce(ToggleMode),
         vol.Optional("dim_step_pct", default=10): vol.All(vol.Coerce(int), vol.Range(1, 50)),
         vol.Optional("dim_interval_ms", default=400): vol.All(
@@ -162,7 +170,44 @@ TARGETS_SCHEMA = vol.Schema(
         vol.Optional("area_id", default=list): vol.All(cv.ensure_list, [cv.string]),
         # Light Linker groups (store.groups)
         vol.Optional("group_id", default=list): vol.All(cv.ensure_list, [cv.string]),
+        # rooms: every lamp of the room, also ones moved in later ...
+        vol.Optional("room_id", default=list): vol.All(cv.ensure_list, [cv.string]),
+        # ... except these
+        vol.Optional("exclude", default=list): vol.All(cv.ensure_list, [cv.entity_id]),
     }
+)
+
+_KIND = vol.In(["press", "double", "triple", "hold_start", "hold_end"])
+CUSTOM_DEVICE_SCHEMA = vol.Schema(
+    {
+        vol.Optional("id"): vol.Any(None, vol.Match(r"^[a-z0-9_]+$")),
+        vol.Required("name"): vol.All(cv.string, vol.Length(min=1, max=80)),
+        # source keys this drawing belongs to; model texts for all remotes of the model
+        vol.Optional("sources", default=list): [cv.string],
+        vol.Optional("match", default=list): [cv.string],
+        vol.Required("frame"): vol.Schema({
+            vol.Optional("shape", default="rect"): vol.In(["rect", "tall", "wide", "round", "square"]),
+            vol.Required("w"): vol.Coerce(float), vol.Required("h"): vol.Coerce(float),
+            vol.Optional("r", default=12): vol.Coerce(float),
+        }),
+        vol.Required("buttons"): vol.All([vol.Schema({
+            vol.Required("id"): vol.Match(r"^[A-Za-z0-9_+-]{1,24}$"),
+            vol.Optional("label", default=""): vol.All(cv.string, vol.Length(max=24)),
+            vol.Optional("icon"): vol.Any(None, cv.string),
+            # key, rocker half or wheel part
+            vol.Optional("kind", default="key"): vol.In(["key", "wheel_left", "wheel_right", "wheel_press"]),
+            vol.Required("x"): vol.Coerce(float), vol.Required("y"): vol.Coerce(float),
+            vol.Required("w"): vol.Coerce(float), vol.Required("h"): vol.Coerce(float),
+            vol.Optional("round", default=False): bool,
+            vol.Optional("slots", default=list): [cv.string],
+        }, extra=vol.REMOVE_EXTRA)], vol.Length(min=1, max=24)),
+        # raw event type (or "entity_id|raw") -> "button:kind"
+        vol.Optional("events", default=dict): {cv.string: vol.Match(r"^[A-Za-z0-9_+-]{1,24}:(press|double|triple|hold_start|hold_end)$")},
+        vol.Optional("hold_end", default="release"): vol.In(["release", "repeat", "none"]),
+        # which fixed form of the editor it was drawn from
+        vol.Optional("form"): vol.Any(None, vol.All(cv.string, vol.Length(max=24))),
+    },
+    extra=vol.REMOVE_EXTRA,
 )
 
 GROUP_SCHEMA = vol.Schema(
@@ -231,6 +276,16 @@ BINDING_SCHEMA = vol.All(
             vol.Optional("kelvin_list"): [vol.All(vol.Coerce(int), vol.Range(1000, 10000))],
             vol.Optional("color_list"): _COLOR_LIST,
             vol.Optional("scene"): vol.Any(None, cv.entity_id),
+            # effect of the lamp or scene of the device, by name
+            vol.Optional("effect"): vol.Any(None, vol.All(cv.string, vol.Length(max=120))),
+            vol.Optional("loop"): vol.Any(None, vol.Schema({
+                vol.Optional("step_s", default=5): vol.All(vol.Coerce(float), vol.Range(1, 60)),
+                vol.Optional("colors", default=list): _COLOR_LIST_RGB,
+            })),
+            vol.Optional("segments"): vol.Any(None, vol.Schema({
+                vol.Optional("pattern", default="rainbow"): vol.In(["rainbow", "gradient", "solid"]),
+                vol.Optional("colors", default=list): _COLOR_LIST_RGB,
+            })),
             vol.Optional("ramp", default=dict): RAMP_SCHEMA,
         },
         extra=vol.REMOVE_EXTRA,

@@ -477,7 +477,7 @@ async def test_new_group_is_adopted_and_alias(hass, setup_ll, hass_ws_client) ->
     gid = msg["result"]["group"]["id"]
     await client.send_json_auto_id({"type": "light_linker/links/list"})
     targets = (await client.receive_json())["result"]["links"][0]["targets"]
-    assert targets == {"entity_id": ["light.sofa4"], "area_id": [], "group_id": [gid]}
+    assert targets == {"entity_id": ["light.sofa4"], "area_id": [], "group_id": [gid], "room_id": [], "exclude": []}
 
     # a group alone is a valid target
     payload = {k: v for k, v in link.items() if k not in ("status", "id", "created_at", "updated_at")}

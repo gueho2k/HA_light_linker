@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 import json
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -23,7 +24,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_track_state_change_event, async_track_time_interval
 from homeassistant.util import dt as dt_util
 from homeassistant.util.ulid import ulid_now
 
@@ -55,7 +56,8 @@ from .const import (
 )
 from .calibration import STATS_SAVE_S, SensorCalibration
 from .devices import DeviceLibrary
-from .models import GROUP_SCHEMA, Link, NormalizedEvent, Source
+from .effects import FOLLOW_EVERY_S, Effects
+from .models import CUSTOM_DEVICE_SCHEMA, GROUP_SCHEMA, Link, NormalizedEvent, Source
 from .motion import MotionController
 from .ramp import Ramp, brightness_pct
 from .store import LinkStore
@@ -117,6 +119,7 @@ class Engine:
         self.activity: deque[dict[str, Any]] = deque(maxlen=ACTIVITY_BUFFER)
         self.last_triggered: dict[str, str] = {}
         self.last_error: dict[str, dict[str, str]] = {}
+        self.effects = Effects(self)
         self.rebuild_index()
 
     # ------------------------------------------------------------------ setup
@@ -154,6 +157,16 @@ class Engine:
                 dr.EVENT_DEVICE_REGISTRY_UPDATED, self._handle_device_update
             )
         )
+        # lamps switched on in the daylight tone follow the sun
+        self._unsubs.append(
+            async_track_time_interval(
+                self.hass,
+                lambda _now: self.entry.async_create_background_task(
+                    self.hass, self.effects.async_follow(), f"{DOMAIN} daylight"
+                ),
+                timedelta(seconds=FOLLOW_EVERY_S),
+            )
+        )
         self.async_update_issues()
 
     @callback
@@ -165,6 +178,7 @@ class Engine:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        self.effects.stop_all()
         for session_key in list(self._holds):
             self._end_session(session_key)
         for _count, handle in self._presses.values():
@@ -337,6 +351,29 @@ class Engine:
         ir.async_delete_issue(self.hass, DOMAIN, f"link_broken_{link_id}")
         self._changed()
 
+    # ------------------------------------------------- drawn remotes
+
+    @callback
+    def async_save_device(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Save a remote drawn in the Tastereditor."""
+        clean = CUSTOM_DEVICE_SCHEMA(data)
+        device_id = clean.get("id") or f"custom_{ulid_now().lower()}"
+        entry = {**clean, "id": device_id}
+        self.store.custom_devices[device_id] = entry
+        self.library.set_custom(list(self.store.custom_devices.values()))
+        self._multi_native = {}
+        self.rebuild_index()
+        self._changed()
+        return entry
+
+    @callback
+    def async_delete_device(self, device_id: str) -> None:
+        """Remove a drawn remote (the built-in picture is used again)."""
+        self.store.custom_devices.pop(device_id, None)
+        self.library.set_custom(list(self.store.custom_devices.values()))
+        self.rebuild_index()
+        self._changed()
+
     # ------------------------------------------------------- groups
 
     @callback
@@ -495,9 +532,11 @@ class Engine:
             "action": str(binding["action"]),
             "entities": sorted(targets.get("entity_id", [])),
             "areas": sorted(targets.get("area_id", [])),
+            "rooms": sorted(targets.get("room_id", [])),
+            "exclude": sorted(targets.get("exclude", [])),
         }
-        for key in ("brightness_pct", "color_temp_kelvin", "kelvin_list", "color_list", "scene"):
-            if binding.get(key) not in (None, []):
+        for key in ("brightness_pct", "color_temp_kelvin", "kelvin_list", "color_list", "scene", "effect", "loop", "segments"):
+            if binding.get(key) not in (None, [], {}):
                 data[key] = binding[key]
         if binding["action"] in RAMP_ACTIONS:
             data["ramp"] = binding.get("ramp")
@@ -632,6 +671,7 @@ class Engine:
             self._verify_tasks.pop(key).cancel()
         for key in [k for k in self._cycle if k[0] == link_id]:
             del self._cycle[key]
+        self.effects.stop_link(link_id)
 
     # ------------------------------------------------------------ subscribers
 
@@ -670,6 +710,7 @@ class Engine:
         button: str | None,
         raw_type: str,
         kind: EventKind | None,
+        raw_entity: str | None = None,
     ) -> None:
         """Forward a raw event to open learn sessions."""
         if not self._learn_subs:
@@ -701,6 +742,7 @@ class Engine:
             "area": self._area_name(area_id),
             "button": button,
             "raw_type": raw_type,
+            "raw_entity": raw_entity,
             "kind": str(kind) if kind else None,
             "suggested_profile": str(suggested),
         }
@@ -838,6 +880,11 @@ class Engine:
                 types = list((state.attributes.get("event_types") if state else None) or [])
                 entry = ent_reg.async_get(ident)
                 device = dev_reg.async_get(entry.device_id) if entry and entry.device_id else None
+                custom = match(self.library.custom, device, key)
+                if custom is not None and custom.get("events"):
+                    # a drawn remote: doubles come from the device only where they were taught
+                    result[key] = any(v.endswith(":double") for v in custom["events"].values())
+                    continue
                 result[key] = native_multi(match(self.library.entries, device), Adapter.EVENT_ENTITY, types)
             elif adapter == Adapter.ZHA:
                 device = self._zha_device(ident)
@@ -1020,6 +1067,12 @@ class Engine:
             await self.async_light_on(
                 link, lights, {"rgb_color": values[idx]["rgb"], "transition": link.options["transition"]}, context
             )
+        elif action == ActionType.EFFECT:
+            await self.effects.async_effect(link, lights, binding.get("effect") or "", context)
+        elif action == ActionType.COLOR_LOOP:
+            await self.effects.async_toggle_loop(link, binding, lights, context)
+        elif action == ActionType.SEGMENTS:
+            await self.effects.async_segments(link, lights, binding.get("segments") or {}, context)
         elif action == ActionType.SCENE and binding.get("scene"):
             # scene, script or automation: start it
             run = binding["scene"]
@@ -1071,6 +1124,12 @@ class Engine:
             _LOGGER.warning("%s.%s %s failed: %s", domain, service, entities, message)
             return message
         return None
+
+    async def call(
+        self, domain: str, service: str, entities: list[str], data: dict[str, Any] | None, context: Context
+    ) -> str | None:
+        """Service call for helpers (effects); see _call."""
+        return await self._call(domain, service, entities, data, context)
 
     async def async_light_on(
         self, link: Link, lights: list[str], data: dict[str, Any], context: Context
@@ -1163,6 +1222,10 @@ class Engine:
                 data["brightness_pct"] = opts["on_brightness_pct"]
             if opts["on_color_temp_kelvin"] is not None:
                 data["color_temp_kelvin"] = opts["on_color_temp_kelvin"]
+            daylight = self.effects.daylight_data(link)
+            if daylight and not (extra or {}).get("color_temp_kelvin"):
+                data.update(daylight)
+                self.effects.remember_daylight(lights, daylight["color_temp_kelvin"])
             data.update(extra or {})
             dim: list[str] = []
             if "brightness_pct" not in data and "brightness" not in data:
@@ -1745,6 +1808,10 @@ class Engine:
             result.extend(e for e in self.group_members(group_id) if e not in result)
         for area_id in targets.get("area_id", []):
             result.extend(e for e in self._area_entities(area_id, TARGET_DOMAINS) if e not in result)
+        # rooms: all lamps of the room now and in future, minus the ones left out
+        exclude = set(targets.get("exclude", []))
+        for area_id in targets.get("room_id", []):
+            result.extend(e for e in self.area_lights(area_id) if e not in result and e not in exclude)
         return result
 
     def _name(self, entity_id: str) -> str:
@@ -1821,7 +1888,7 @@ class Engine:
         users = [
             link.id for link in self.links.values()
             if any(
-                spec.get("area_id") or set(spec.get("group_id", [])) & wanted
+                spec.get("area_id") or spec.get("room_id") or set(spec.get("group_id", [])) & wanted
                 for spec in self._all_target_specs(link)
             )
         ]

@@ -16,6 +16,7 @@ const PROFILES = [
   { id: "gate", label: "Tor", hint: "nur Einzelklick, kein Wiederholen" },
   { id: "motion", label: "Bewegung", hint: "Melder schalten ein, nach dem Nachlauf aus; von Hand hat Vorrang" },
 ];
+const DIMMER_PROFILE = { id: "dimmer", label: "Dimmer", hint: "I an, O aus, + und − dimmen (halten) oder in Schritten (kurz)" };
 const PROFILE_LABEL = { ...Object.fromEntries(PROFILES.map((p) => [p.id, p.label])), custom: "Eigene Belegung" };
 
 const MOTION_STATE_TEXT = {
@@ -40,6 +41,9 @@ const ACTIONS = [
   ["brightness", "Helligkeit setzen", "fester Wert", "light"],
   ["cycle_color_temp", "Farbtemperatur durchschalten", "Liste mit Reglern", "light"],
   ["cycle_color", "Farbe durchschalten", "Liste mit Farbwähler", "light"],
+  ["effect", "Effekt oder Szene", "was Lampe oder App mitbringen", "fx"],
+  ["color_loop", "Farbschleife", "Regenbogen; nochmal drücken stoppt", "fx"],
+  ["segments", "Streifen-Muster", "Regenbogen oder Verlauf über die Segmente", "fx"],
   ["scene", "Szene, Skript, Automation", "starten", "other"],
   ["cover_toggle", "Tor / Rollladen", "Impuls, nie wiederholt", "cover"],
   ["cover_open", "Öffnen", "", "cover"],
@@ -47,6 +51,53 @@ const ACTIONS = [
   ["cover_stop", "Stopp", "", "cover"],
   ["none", "Nichts", "Platz bleibt frei", "other"],
 ];
+const LOOP_PRESETS = {
+  rainbow: { label: "Regenbogen", colors: [] },
+  warm: { label: "Warm (Rot, Orange, Gelb)", colors: [[255, 40, 0], [255, 120, 0], [255, 200, 40]] },
+  cool: { label: "Kühl (Blau, Türkis, Violett)", colors: [[0, 80, 255], [0, 220, 200], [140, 60, 255]] },
+  xmas: { label: "Weihnachten (Rot, Grün, Gold)", colors: [[255, 0, 0], [0, 180, 40], [255, 170, 30]] },
+};
+/** Rough colour of a white tone for the preview bar. */
+const kelvinCss = (k) => {
+  const t = Math.min(1, Math.max(0, (k - 2000) / 4500));
+  return `rgb(255,${Math.round(170 + 70 * t)},${Math.round(90 + 160 * t)})`;
+};
+/** Fixed forms of the Tastereditor: frame and key rectangles (frame units, 64 wide). */
+const keyCol = (n, w = 64, h = 34) => Array.from({ length: n }, (_, i) => ({ id: String(i + 1), label: String(i + 1), x: 0, y: i * h, w, h }));
+const EDITOR_FORMS = {
+  tall2: { label: "Hochkant, 2 Tasten", frame: { shape: "tall", w: 64, h: 104, r: 16 }, keys: () => [{ id: "1", label: "I", x: 0, y: 0, w: 64, h: 52 }, { id: "2", label: "O", x: 0, y: 52, w: 64, h: 52 }] },
+  tall4: { label: "Hochkant, 4 Tasten (Dimmer)", frame: { shape: "tall", w: 64, h: 136, r: 16 }, keys: () => [["1", "I"], ["2", "+"], ["3", "−"], ["4", "O"]].map(([id, label], i) => ({ id, label, x: 0, y: i * 34, w: 64, h: 34 })) },
+  rocker1: { label: "Wippe, einfach", frame: { shape: "square", w: 84, h: 84, r: 10 }, keys: () => [{ id: "oben", label: "▲", x: 0, y: 0, w: 84, h: 42 }, { id: "unten", label: "▼", x: 0, y: 42, w: 84, h: 42 }] },
+  rocker2: { label: "Wippe, 2-fach", frame: { shape: "square", w: 84, h: 84, r: 10 }, keys: () => [{ id: "links", label: "links", x: 0, y: 0, w: 42, h: 84 }, { id: "rechts", label: "rechts", x: 42, y: 0, w: 42, h: 84 }] },
+  rocker3: { label: "Wippe, 3-fach", frame: { shape: "wide", w: 96, h: 84, r: 10 }, keys: () => [1, 2, 3].map((n, i) => ({ id: String(n), label: String(n), x: i * 32, y: 0, w: 32, h: 84 })) },
+  grid4: { label: "Raster, 4 Tasten", frame: { shape: "square", w: 84, h: 84, r: 10 }, keys: () => [1, 2, 3, 4].map((n, i) => ({ id: String(n), label: String(n), x: (i % 2) * 42, y: Math.floor(i / 2) * 42, w: 42, h: 42 })) },
+  grid6: { label: "Raster, 6 Tasten", frame: { shape: "rect", w: 84, h: 120, r: 10 }, keys: () => [1, 2, 3, 4, 5, 6].map((n, i) => ({ id: String(n), label: String(n), x: (i % 2) * 42, y: Math.floor(i / 2) * 40, w: 42, h: 40 })) },
+  col3: { label: "Spalte, 3 Tasten", frame: { shape: "tall", w: 64, h: 102, r: 14 }, keys: () => keyCol(3) },
+  round1: { label: "Rund, eine Taste", frame: { shape: "round", w: 80, h: 80, r: 40 }, keys: () => [{ id: "1", label: "●", x: 8, y: 8, w: 64, h: 64, r: 30 }] },
+  wheel: {
+    label: "Drehrad (drehen + drücken)",
+    frame: { shape: "round", w: 96, h: 96, r: 48 },
+    keys: () => [
+      { id: "rad_links", label: "↺", kind: "wheel_left", x: 0, y: 14, w: 26, h: 68, r: 12 },
+      { id: "rad_rechts", label: "↻", kind: "wheel_right", x: 70, y: 14, w: 26, h: 68, r: 12 },
+      { id: "rad", label: "●", kind: "wheel_press", x: 28, y: 28, w: 40, h: 40, r: 20 },
+    ],
+  },
+  wheel2: {
+    label: "Drehrad + 2 Tasten",
+    frame: { shape: "tall", w: 96, h: 140, r: 24 },
+    keys: () => [
+      { id: "rad_links", label: "↺", kind: "wheel_left", x: 0, y: 14, w: 26, h: 68, r: 12 },
+      { id: "rad_rechts", label: "↻", kind: "wheel_right", x: 70, y: 14, w: 26, h: 68, r: 12 },
+      { id: "rad", label: "●", kind: "wheel_press", x: 28, y: 28, w: 40, h: 40, r: 20 },
+      { id: "1", label: "1", x: 4, y: 100, w: 44, h: 36 },
+      { id: "2", label: "2", x: 48, y: 100, w: 44, h: 36 },
+    ],
+  },
+};
+// what can be taught per key: [kind, label]
+const TEACH_KEY = [["press", "kurz"], ["double", "doppelt"], ["hold_start", "halten"], ["hold_end", "losgelassen"]];
+const TEACH_WHEEL = { wheel_left: [["press", "ein Schritt nach links"]], wheel_right: [["press", "ein Schritt nach rechts"]] };
 const RUN_KIND = { scene: "Szene", script: "Skript", automation: "Automation", button: "Taste", input_button: "Taste" };
 const ACTION_LABEL = Object.fromEntries(ACTIONS.map(([id, label]) => [id, label]));
 const RAMP_ACTIONS = new Set(["ramp_up", "ramp_down", "ramp_alt"]);
@@ -110,6 +161,7 @@ const DOMAIN_LABEL = { light: "Lampe", switch: "Steckdose/Schalter", cover: "Tor
 const DEFAULT_OPTIONS = {
   on_brightness_pct: null,
   min_on_pct: 5,
+  daylight: { enabled: false, warm_k: 2200, cold_k: 4500, follow: false },
   on_color_temp_kelvin: null,
   transition: 0.4,
   toggle_mode: "any_on",
@@ -190,10 +242,10 @@ const timeAgo = (iso) => {
 };
 
 const keyOf = (src) => `${src.adapter}:${src.adapter === "zha" ? src.device_ieee : src.entity_id}`;
-const EMPTY_TARGETS = () => ({ entity_id: [], area_id: [], group_id: [] });
-const hasTargets = (t) => Boolean(t && ((t.entity_id || []).length || (t.area_id || []).length || (t.group_id || []).length));
+const EMPTY_TARGETS = () => ({ entity_id: [], area_id: [], group_id: [], room_id: [], exclude: [] });
+const hasTargets = (t) => Boolean(t && ((t.entity_id || []).length || (t.area_id || []).length || (t.group_id || []).length || (t.room_id || []).length));
 const sameTargets = (a, b) => {
-  const norm = (t) => JSON.stringify([[...(t?.entity_id || [])].sort(), [...(t?.area_id || [])].sort(), [...(t?.group_id || [])].sort()]);
+  const norm = (t) => JSON.stringify([[...(t?.entity_id || [])].sort(), [...(t?.area_id || [])].sort(), [...(t?.group_id || [])].sort(), [...(t?.room_id || [])].sort(), [...(t?.exclude || [])].sort()]);
   return norm(a) === norm(b);
 };
 
@@ -368,6 +420,7 @@ class LightLinkerPanel extends HTMLElement {
     if (sources.status === "fulfilled") {
       this._state.sources = sources.value.sources;
       this._state.illuminance = sources.value.illuminance || [];
+      this._state.customDevices = sources.value.custom_devices || [];
     }
     if (targets.status === "fulfilled") {
       this._state.targets = targets.value.targets;
@@ -563,6 +616,7 @@ class LightLinkerPanel extends HTMLElement {
       ...(targets?.entity_id || []).map((e) => this._entityName(e)),
       ...(targets?.area_id || []).map((a) => `Bereich ${this._areaName(a)}`),
       ...(targets?.group_id || []).map((g) => this._group(g)?.name || "Gruppe ?"),
+      ...(targets?.room_id || []).map((a) => this._roomText(a, targets)),
     ];
     if (!names.length) return "kein Ziel";
     return names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ");
@@ -572,11 +626,20 @@ class LightLinkerPanel extends HTMLElement {
     return (this._state.groups || []).find((g) => g.id === id);
   }
 
+  /** "Raum Wohnzimmer (alle Lampen, ohne Stehlampe)" */
+  _roomText(areaId, targets) {
+    const lamps = this._roomLamps(areaId);
+    const out = (targets?.exclude || []).filter((e) => lamps.includes(e));
+    const without = out.length ? `, ohne ${out.length === 1 ? this._entityName(out[0]) : `${out.length} Lampen`}` : "";
+    return `Raum ${this._areaName(areaId)} (alle Lampen${without})`;
+  }
+
   /** Entity ids a target spec switches (groups and areas expanded). */
   _expandTargets(t) {
     const out = new Set(t?.entity_id || []);
     for (const g of t?.group_id || []) for (const e of this._group(g)?.entities || []) out.add(e);
     for (const a of t?.area_id || []) for (const x of this._state.targets) if (x.area_id === a) out.add(x.entity_id);
+    for (const a of t?.room_id || []) for (const e of this._roomLamps(a)) if (!(t.exclude || []).includes(e)) out.add(e);
     return out;
   }
 
@@ -603,6 +666,9 @@ class LightLinkerPanel extends HTMLElement {
       ...(targets.group_id || []).map((g) => chip("group", g, `<span class="gico" aria-hidden="true">▦</span>${esc(this._group(g)?.name || "Gruppe ?")}`, "grp")),
       ...(targets.entity_id || []).map((e) => chip("entity", e, esc(this._entityName(e)))),
       ...(targets.area_id || []).map((a) => chip("area", a, `Bereich ${esc(this._areaName(a))}`, "area")),
+      ...(targets.room_id || []).map(
+        (a) => `<span class="chip area"><button class="chip-edit" data-action="room-edit" data-scope="${scope}" data-value="${esc(a)}" title="Lampen des Raums ab- oder anhaken">${esc(this._roomText(a, targets))} ✎</button><button class="x" data-action="chip-remove" data-scope="${scope}" data-kind="room" data-value="${esc(a)}" aria-label="entfernen">×</button></span>`
+      ),
     ].join("");
   }
 
@@ -761,6 +827,10 @@ class LightLinkerPanel extends HTMLElement {
             return;
           }
           const c = msg.candidate;
+          if (this._state.learnFor === "editor") {
+            this._editorLearned(c);
+            return;
+          }
           if (this._state.learnFor === "assign" && c.kind && c.kind !== "hold_end" && c.adapter !== "occupancy") {
             this._assignFromCandidate(c);
             return;
@@ -1100,6 +1170,77 @@ class LightLinkerPanel extends HTMLElement {
     return lamps.map((t) => t.entity_id);
   }
 
+  /** Everything in a room that can be switched: lamps (one per strip), plugs, switches, covers. */
+  _roomDevices(areaId) {
+    return this._state.targets.filter((t) => t.area_id === areaId && !t.segment && ["light", "switch", "cover"].includes(t.domain));
+  }
+
+  _pickTargets(scope) {
+    const s = this._state;
+    return scope === "dlg" ? s.dlg?.b.targets : scope === "setup" ? s.setup?.targets : s.draft?.targets;
+  }
+
+  _openRoomPick(scope, areaId) {
+    const t = this._pickTargets(scope);
+    if (!t) return;
+    const devices = this._roomDevices(areaId);
+    const lamps = new Set(this._roomLamps(areaId));
+    let checked;
+    let auto = true;
+    if ((t.room_id || []).includes(areaId)) {
+      checked = new Set(devices.filter((d) => (lamps.has(d.entity_id) && !(t.exclude || []).includes(d.entity_id)) || (t.entity_id || []).includes(d.entity_id)).map((d) => d.entity_id));
+    } else {
+      const fixed = devices.filter((d) => (t.entity_id || []).includes(d.entity_id));
+      if (fixed.length) auto = false;
+      // lamps ticked, plugs and covers not: a "room off" should not switch off the TV
+      checked = new Set(fixed.length ? fixed.map((d) => d.entity_id) : devices.filter((d) => d.domain === "light").map((d) => d.entity_id));
+    }
+    this._roomPick = { scope, area: areaId, auto, checked };
+    this._render();
+  }
+
+  _applyRoomPick() {
+    const rp = this._roomPick;
+    const t = this._pickTargets(rp.scope);
+    if (!t) return;
+    for (const k of ["entity_id", "room_id", "exclude"]) t[k] = t[k] || [];
+    const devices = this._roomDevices(rp.area).map((d) => d.entity_id);
+    const lamps = new Set(this._roomLamps(rp.area));
+    t.entity_id = t.entity_id.filter((e) => !devices.includes(e));
+    t.room_id = t.room_id.filter((a) => a !== rp.area);
+    t.exclude = t.exclude.filter((e) => !lamps.has(e));
+    if (rp.auto) {
+      t.room_id.push(rp.area);
+      t.exclude.push(...[...lamps].filter((e) => !rp.checked.has(e)));
+      t.entity_id.push(...devices.filter((e) => !lamps.has(e) && rp.checked.has(e)));
+    } else {
+      t.entity_id.push(...devices.filter((e) => rp.checked.has(e)));
+    }
+    this._roomPick = null;
+    this._render();
+  }
+
+  _roomPickHtml(scope) {
+    const rp = this._roomPick;
+    if (!rp || rp.scope !== scope) return "";
+    const kind = { light: "Lampe", switch: "Steckdose/Schalter", cover: "Rollladen/Tor" };
+    const rows = this._roomDevices(rp.area)
+      .map((d) => {
+        const on = rp.checked.has(d.entity_id);
+        return `<button class="rp-row ${on ? "on" : ""}" role="checkbox" aria-checked="${on}" data-action="room-check" data-value="${esc(d.entity_id)}">
+          <span class="box" aria-hidden="true">${on ? "✓" : ""}</span><span class="rp-name">${esc(d.name)}</span><small>${esc(kind[d.domain])} · ${esc(this._stateText(d.entity_id))}</small></button>`;
+      })
+      .join("");
+    return `<div class="roompick">
+      <div class="rp-head"><b>Raum ${esc(this._areaName(rp.area))}</b>
+        <span class="grow"></span><button class="link small" data-action="room-all" data-value="1">alle</button><button class="link small" data-action="room-all" data-value="0">keine</button></div>
+      <div class="rp-list">${rows}</div>
+      <label class="check"><input type="checkbox" data-action="room-auto" ${rp.auto ? "checked" : ""}>
+        <span><b>Neue Lampen im Raum automatisch dazunehmen</b> – ziehst du eine Lampe in Home Assistant in diesen Raum, schaltet die Taste sie mit.</span></label>
+      <div class="row-end"><button class="ghost" data-action="room-cancel">Abbrechen</button><button class="primary" data-action="room-apply">Übernehmen</button></div>
+    </div>`;
+  }
+
   /** Change a group's room settings: drafts change in place, saved groups are saved. */
   _groupRoom(change) {
     const g = this._groupEditing();
@@ -1357,6 +1498,8 @@ class LightLinkerPanel extends HTMLElement {
     // remotes with several keys: the template goes to one key, the first one still free
     const keys = this._setupKeys(key);
     const free = keys.find((k) => !this._deviceBindings(key).some((x) => x.button === k.button));
+    if (this._isDimmer(key) && !this._deviceBindings(key).length)
+      return { key, profile: "dimmer", targets: EMPTY_TARGETS(), name: "", button: null };
     return {
       key,
       profile: key.startsWith("state_input:") ? "switch" : onOff ? "rocker" : "toggle",
@@ -1364,6 +1507,12 @@ class LightLinkerPanel extends HTMLElement {
       name: "",
       button: keys.length > 1 ? (free || keys[0]).button : null,
     };
+  }
+
+  /** Remotes with on, off, up and down keys (Hue dimmer, IKEA RODRET-like four key remotes). */
+  _isDimmer(key) {
+    const ids = new Set((this._layout(key)?.buttons || []).map((b) => b.id));
+    return ["on", "off", "up", "down"].every((k) => ids.has(k));
   }
 
   /** Keys of a remote a template can be put on alone ([] = the remote counts as one). */
@@ -1389,9 +1538,19 @@ class LightLinkerPanel extends HTMLElement {
         link: {
           name,
           profile: st.profile,
-          sources: [{ adapter, entity_id: adapter === "zha" ? null : ident, device_ieee: adapter === "zha" ? ident : null, button: st.button ?? null, mode: st.profile === "switch" ? "switch" : "button" }],
+          sources: [{ adapter, entity_id: adapter === "zha" ? null : ident, device_ieee: adapter === "zha" ? ident : null, button: st.profile === "dimmer" ? null : st.button ?? null, mode: st.profile === "switch" ? "switch" : "button" }],
           targets: st.targets,
           options: {},
+          ...(st.profile === "dimmer"
+            ? {
+                profile: "custom",
+                bindings: [
+                  ["on", "press", "on"], ["off", "press", "off"],
+                  ["up", "press", "ramp_up"], ["up", "hold", "ramp_up"],
+                  ["down", "press", "ramp_down"], ["down", "hold", "ramp_down"],
+                ].map(([button, event, action]) => ({ button, event, action })),
+              }
+            : {}),
         },
       });
       await this._reload();
@@ -1504,6 +1663,9 @@ class LightLinkerPanel extends HTMLElement {
     if (b.action === "cycle_color_temp") out.kelvin_list = b.kelvin_list || LIST_DEFAULTS.cycle_color_temp.value;
     if (b.action === "cycle_color") out.color_list = b.color_list || LIST_DEFAULTS.cycle_color.value;
     if (b.action === "scene") out.scene = b.scene || null;
+    if (b.action === "effect") out.effect = b.effect || null;
+    if (b.action === "color_loop") out.loop = { step_s: Number(b.loop?.step_s || 5), colors: b.loop?.colors || [] };
+    if (b.action === "segments") out.segments = { pattern: b.segments?.pattern || "rainbow", colors: b.segments?.colors || [] };
     return out;
   }
 
@@ -1519,6 +1681,7 @@ class LightLinkerPanel extends HTMLElement {
     const t = dlg.b.targets;
     if (dlg.b.action !== "none" && dlg.b.action !== "scene" && !hasTargets(t))
       return this._flash("Wähle, was geschaltet werden soll.", true);
+    if (dlg.b.action === "effect" && !dlg.b.effect) return this._flash("Wähle einen Effekt oder eine Szene.", true);
     if (dlg.b.action === "scene" && !dlg.b.scene) return this._flash("Wähle eine Szene, ein Skript oder eine Automation.", true);
     const [adapter, ident] = [dlg.key.split(":")[0], dlg.key.slice(dlg.key.indexOf(":") + 1)];
     const source = { adapter, entity_id: adapter === "zha" ? null : ident, device_ieee: adapter === "zha" ? ident : null, button: null, mode: "button" };
@@ -1635,12 +1798,9 @@ class LightLinkerPanel extends HTMLElement {
       if (id !== "find-target" && id !== "grp-member" && !(id === "target" && s.draft.profile === "gate")) {
         for (const a of s.areas) {
           // "all lamps of the room" as a room group that follows the room
-          const roomGroup = (s.groups || []).find((g) => g.follow_area && g.area_id === a.area_id && !(g.exclude || []).length && !g.members.length);
-          if (!roomGroup && this._roomLamps(a.area_id).length) {
-            items.push({ value: `roomgroup:${a.area_id}`, label: `Alle Lampen im Raum ${a.name}`, sub: "Raum-Gruppe: später hinzugekommene Lampen schaltet sie automatisch mit", area: a.name, near: a.area_id === near, kind: "Raum", isArea: true });
-          }
-          if (chosen.area_id.includes(a.area_id)) continue;
-          items.push({ value: `area:${a.area_id}`, label: `Alles im Raum ${a.name}`, sub: "Lampen, Steckdosen und Schalter – auch später hinzugekommene", area: a.name, near: a.area_id === near, kind: "Bereich", isArea: true });
+          // one entry per room: opens the list of its lamps and devices to tick
+          if (!this._roomDevices(a.area_id).length) continue;
+          items.push({ value: `room:${a.area_id}`, label: `Raum ${a.name} …`, sub: "alle Lampen und Geräte des Raums zum Abhaken", area: a.name, near: a.area_id === near, kind: "Raum", isArea: true });
         }
       }
       return items;
@@ -1762,6 +1922,12 @@ class LightLinkerPanel extends HTMLElement {
   async _pickCombo(item) {
     const id = this._combo.id;
     const s = this._state;
+    if (item.value.startsWith("room:")) {
+      const scope = { "dlg-target": "dlg", "setup-target": "setup", target: "draft" }[id];
+      this._closeCombo();
+      this._openRoomPick(scope, item.value.slice(5));
+      return;
+    }
     if (item.value.startsWith("roomgroup:")) {
       // make the room group once, then use it like any other group
       const areaId = item.value.slice(10);
@@ -1931,6 +2097,17 @@ class LightLinkerPanel extends HTMLElement {
 
   _onInput(ev) {
     const el = ev.target;
+    if (el.dataset.scope === "editor" || el.dataset.scope === "editor-key") {
+      const ed = this._state.editor;
+      if (el.dataset.scope === "editor") ed.name = el.value;
+      else {
+        const k = ed.keys.find((x) => x.id === ed.sel);
+        if (k) k.label = el.value;
+        const t = this.shadowRoot.querySelector(`svg.device[data-key="edit"] g[data-btn="${CSS.escape(ed.sel)}"] text`);
+        if (t) t.textContent = el.value;
+      }
+      return;
+    }
     const path = el.dataset.bind;
     const base = this._scope(el);
     if (!path || !base) return;
@@ -1972,6 +2149,13 @@ class LightLinkerPanel extends HTMLElement {
         this._render();
         break;
       case "pick-button":
+        if (el.dataset.btnKey === "edit" && s.editor) {
+          s.editor.sel = value;
+          s.editor.teach = null;
+          this._stopLearn();
+          this._render();
+          break;
+        }
         s.focusButton = s.focusButton === value ? null : value;
         this._render();
         break;
@@ -2111,8 +2295,12 @@ class LightLinkerPanel extends HTMLElement {
           this._groupRemoveMember(value);
           break;
         }
-        const field = { entity: "entity_id", area: "area_id", group: "group_id" }[el.dataset.kind];
+        const field = { entity: "entity_id", area: "area_id", group: "group_id", room: "room_id" }[el.dataset.kind];
         base[field] = (base[field] || []).filter((x) => x !== value);
+        if (el.dataset.kind === "room") {
+          const lamps = new Set(this._roomLamps(value));
+          base.exclude = (base.exclude || []).filter((e) => !lamps.has(e));
+        }
         this._render();
         break;
       }
@@ -2130,6 +2318,57 @@ class LightLinkerPanel extends HTMLElement {
         break;
       case "group-delete":
         this._deleteGroup(value);
+        break;
+      case "editor-open":
+        this._openEditor(value);
+        break;
+      case "editor-close":
+        this._stopLearn();
+        s.editor = null;
+        this._render();
+        break;
+      case "editor-form":
+        this._editorForm(value);
+        break;
+      case "editor-teach":
+        s.editor.teach = { id: s.editor.sel, kind: value };
+        this._startLearn("editor");
+        break;
+      case "editor-save":
+        this._stopLearn();
+        this._saveEditor();
+        break;
+      case "editor-delete":
+        this._deleteEditor();
+        break;
+      case "seg-pattern": {
+        const seg = s.dlg.b.segments;
+        seg.pattern = value;
+        if (value === "solid") seg.colors = [(seg.colors || [])[0] || [255, 147, 41]];
+        else if (value === "gradient" && (seg.colors || []).length < 2) seg.colors = [(seg.colors || [])[0] || [255, 0, 0], [0, 0, 255]];
+        this._render();
+        break;
+      }
+      case "room-edit":
+        this._openRoomPick(el.dataset.scope, value);
+        break;
+      case "room-check": {
+        const rp = this._roomPick;
+        if (rp.checked.has(value)) rp.checked.delete(value);
+        else rp.checked.add(value);
+        this._render();
+        break;
+      }
+      case "room-all":
+        this._roomPick.checked = new Set(value === "1" ? this._roomDevices(this._roomPick.area).map((d) => d.entity_id) : []);
+        this._render();
+        break;
+      case "room-apply":
+        this._applyRoomPick();
+        break;
+      case "room-cancel":
+        this._roomPick = null;
+        this._render();
         break;
       case "group-follow-on":
         this._groupRoom({ follow_area: true, area_id: this._groupEditing()?.area_id });
@@ -2237,6 +2476,25 @@ class LightLinkerPanel extends HTMLElement {
   }
 
   _onChange(ev) {
+    if (ev.target.dataset.action === "editor-pick") {
+      if (ev.target.value) this._editorAssign(ev.target.value, ev.target.dataset.value);
+      return;
+    }
+    if (ev.target.dataset.action === "loop-preset") {
+      this._state.dlg.b.loop.colors = clone(LOOP_PRESETS[ev.target.value].colors);
+      return;
+    }
+    if (ev.target.dataset.segColor !== undefined) {
+      const seg = this._state.dlg.b.segments;
+      seg.colors = seg.colors || [];
+      seg.colors[Number(ev.target.dataset.segColor)] = fromHex(ev.target.value);
+      this._render();
+      return;
+    }
+    if (ev.target.dataset.action === "room-auto") {
+      this._roomPick.auto = ev.target.checked;
+      return;
+    }
     if (ev.target.dataset.action === "group-follow") {
       this._groupRoom({ follow_area: ev.target.checked, area_id: this._groupEditing()?.area_id || this.shadowRoot.querySelector('select[data-action="group-area"]')?.value || null });
       return;
@@ -2446,8 +2704,164 @@ class LightLinkerPanel extends HTMLElement {
     </button>`;
   }
 
+  // ---------------------------------------------------------- Tastereditor
+
+  _openEditor(key) {
+    const layout = this._layout(key);
+    const info = this._catalog(key);
+    const custom = layout.custom ? (this._state.customDevices || []).find((d) => (d.sources || []).includes(key)) : null;
+    let form = "tall2";
+    let keys;
+    if (custom) {
+      form = custom.form || "custom";
+      keys = custom.buttons.map((b) => ({ ...b }));
+    } else {
+      const drawn = layout.buttons.filter((b) => b.w > 0 && b.h > 0 && b.id !== "_any");
+      form = drawn.length >= 5 ? "grid6" : drawn.length === 4 ? "tall4" : drawn.length === 3 ? "col3" : drawn.length === 1 ? "round1" : "tall2";
+      keys = this._editorKeepIds(EDITOR_FORMS[form].keys(), key);
+    }
+    this._state.editor = {
+      key,
+      id: custom?.id || null,
+      name: custom?.name || info?.model || this._deviceName(key) || "Mein Taster",
+      form,
+      frame: custom?.frame || EDITOR_FORMS[form]?.frame,
+      keys,
+      events: { ...(custom?.events || {}) },
+      teach: null,
+      sel: keys[0]?.id,
+    };
+    this._render();
+  }
+
+  /** Keys keep the ids the remote already uses, so existing bindings stay on them. */
+  _editorKeepIds(keys, key) {
+    const ids = (this._layout(key)?.buttons || []).filter((b) => b.w > 0 && b.h > 0 && !b.id.startsWith("_") && !(b.kind || "").startsWith("wheel")).map((b) => b.id);
+    const plain = keys.filter((k) => !(k.kind || "").startsWith("wheel"));
+    plain.forEach((k, i) => {
+      if (ids[i] && !keys.some((x) => x.id === ids[i])) {
+        if (k.label === k.id) k.label = ids[i].replace(/^button_/, "");
+        k.id = ids[i];
+      }
+    });
+    return keys;
+  }
+
+  _editorForm(form) {
+    const ed = this._state.editor;
+    const keys = this._editorKeepIds(EDITOR_FORMS[form].keys(), ed.key);
+    // keep labels of keys that stay
+    for (const k of keys) {
+      const old = ed.keys.find((x) => x.id === k.id);
+      if (old?.label && old.label !== old.id) k.label = old.label;
+    }
+    const ids = new Set(keys.map((k) => k.id));
+    for (const [raw, target] of Object.entries(ed.events)) if (!ids.has(target.split(":")[0])) delete ed.events[raw];
+    Object.assign(ed, { form, frame: EDITOR_FORMS[form].frame, keys, sel: keys[0].id });
+    this._render();
+  }
+
+  _editorLearned(c) {
+    const ed = this._state.editor;
+    if (!ed?.teach) return;
+    const ident = ed.key.slice(ed.key.indexOf(":") + 1);
+    if ((c.entity_id || "") !== ident) return; // another remote
+    const raw = c.raw_entity && c.raw_entity !== ident ? `${c.raw_entity}|${c.raw_type}` : c.raw_type;
+    this._editorAssign(raw, `${ed.teach.id}:${ed.teach.kind}`);
+    this._stopLearn();
+    ed.teach = null;
+    this._flash(`„${raw.split("|").pop()}“ gehört jetzt zu ${ed.keys.find((k) => k.id === ed.sel)?.label || ed.sel}.`);
+  }
+
+  _editorAssign(raw, target) {
+    const ed = this._state.editor;
+    for (const [r, t] of Object.entries(ed.events)) if (t === target) delete ed.events[r];
+    ed.events[raw] = target;
+    this._render();
+  }
+
+  async _saveEditor() {
+    const ed = this._state.editor;
+    const buttons = ed.keys.map((k) => {
+      const kind = k.kind || "key";
+      const taught = Object.values(ed.events).filter((t) => t.startsWith(`${k.id}:`)).map((t) => t.split(":")[1]);
+      // a turn of the wheel is one step; a key can do all (Light Linker counts double and triple itself)
+      const slots = kind === "wheel_left" || kind === "wheel_right"
+        ? [`${k.id}:press`]
+        : [`${k.id}:press`, `${k.id}:double`, `${k.id}:triple`, `${k.id}:hold`];
+      void taught;
+      return { id: k.id, label: k.label || "", kind, x: k.x, y: k.y, w: k.w, h: k.h, ...(k.r != null ? { r: k.r } : {}), slots: [...new Set(slots)] };
+    });
+    if (!Object.keys(ed.events).length) return this._flash("Ordne mindestens eine Meldung einer Taste zu.", true);
+    try {
+      await this._ws("devices/save", { device: { id: ed.id || undefined, name: ed.name.trim() || "Mein Taster", sources: [ed.key], frame: ed.frame, buttons, events: ed.events, form: ed.form } });
+      this._state.editor = null;
+      await this._reload();
+      this._flash("Gespeichert. Der Taster zeigt jetzt deine Tasten.");
+    } catch (err) {
+      this._flash(`Speichern fehlgeschlagen: ${err.message}`, true);
+    }
+  }
+
+  async _deleteEditor() {
+    const ed = this._state.editor;
+    if (!ed.id || !confirm("Eigene Darstellung löschen? Der Taster wird wieder wie vorher gezeigt, Belegungen eigener Tasten gehen ins Leere.")) return;
+    await this._ws("devices/delete", { device_id: ed.id });
+    this._state.editor = null;
+    await this._reload();
+    this._flash("Gelöscht.");
+  }
+
+  _renderKeyEditor() {
+    const ed = this._state.editor;
+    const info = this._catalog(ed.key);
+    const types = info?.event_types || [];
+    const layout = { frame: ed.frame, buttons: ed.keys.map((k) => ({ ...k, slots: [] })), library: "edit" };
+    const sel = ed.keys.find((k) => k.id === ed.sel) || ed.keys[0];
+    const assigned = (target) => Object.entries(ed.events).filter(([, t]) => t === target).map(([r]) => r);
+    const teachRows = (TEACH_WHEEL[sel.kind] || TEACH_KEY).map(([kind, label]) => {
+      const target = `${sel.id}:${kind}`;
+      const raws = assigned(target);
+      const learning = ed.teach && ed.teach.id === sel.id && ed.teach.kind === kind;
+      return `<div class="teach ${raws.length ? "done" : ""}">
+        <span class="t-lbl">${esc(label)}</span>
+        <span class="t-raw">${raws.length ? raws.map((r) => `<code>${esc(r.split("|").pop())}</code>`).join(" ") : `<span class="hint">noch nichts</span>`}</span>
+        <button class="${learning ? "primary" : "ghost"}" data-action="editor-teach" data-value="${esc(kind)}">${learning ? "Jetzt drücken …" : "Anlernen"}</button>
+        ${types.length ? `<select data-action="editor-pick" data-value="${esc(target)}" aria-label="Meldung wählen"><option value="">aus Liste …</option>${types.map((t) => `<option value="${esc(t)}">${esc(t)}</option>`).join("")}</select>` : ""}
+      </div>`;
+    }).join("");
+    const used = new Set(Object.keys(ed.events).map((r) => r.split("|").pop()));
+    const open = types.filter((t) => !used.has(t));
+    return `<section class="pane" aria-label="Tastereditor">
+      <div class="pane-head">${this._narrow ? `<button class="icon" data-action="editor-close" aria-label="Zurück">‹</button>` : ""}
+        <div class="pane-title"><h2>Aussehen &amp; Tasten</h2><p class="sub">${esc(this._keyName(ed.key))} · eigene Darstellung</p></div>
+      </div>
+      <label class="title-wrap"><span class="lbl">Name des Modells</span><input class="title" data-scope="editor" data-bind="name" value="${esc(ed.name)}"></label>
+      <h3 class="sec">1 · Form</h3>
+      <div class="forms">${Object.entries(EDITOR_FORMS).map(([k, f]) => `<button class="form ${ed.form === k ? "on" : ""}" aria-pressed="${ed.form === k}" data-action="editor-form" data-value="${k}">${this._deviceSvg({ frame: f.frame, buttons: f.keys().map((b) => ({ ...b, slots: [] })) }, { size: 52, interactive: false })}<small>${esc(f.label)}</small></button>`).join("")}</div>
+      <h3 class="sec">2 · Taste wählen, beschriften und anlernen</h3>
+      <div class="editor-body">
+        <figure class="device-fig">${this._deviceSvg(layout, { size: 190, focus: sel.id, key: "edit" })}<figcaption>Taste im Bild antippen.</figcaption></figure>
+        <div class="editor-side">
+          <label><span class="lbl">Beschriftung von ${esc(sel.kind?.startsWith("wheel_") ? { wheel_left: "Drehrad links", wheel_right: "Drehrad rechts", wheel_press: "Drehrad drücken" }[sel.kind] : `Taste ${sel.id}`)}</span>
+            <input data-scope="editor-key" data-bind="label" value="${esc(sel.label || "")}" maxlength="24" placeholder="Text oder Zeichen, z. B. ☀ + 1"></label>
+          <div class="teach-list">${teachRows}</div>
+          <p class="hint">„Anlernen“ antippen und dann am echten Taster genau so drücken. Doppel- und Dreifachdrücken erkennt Light Linker selbst, wenn das Gerät es nicht meldet. ${sel.kind?.startsWith("wheel_l") || sel.kind?.startsWith("wheel_r") ? "Beim Drehrad: jede Raste ist ein Schritt; belege sie später z. B. mit „Rampe hoch/runter“." : ""}</p>
+          ${open.length ? `<p class="hint">Noch nicht zugeordnet: ${open.map((t) => `<code>${esc(t)}</code>`).join(" ")}</p>` : ""}
+        </div>
+      </div>
+      <div class="row-end">
+        ${ed.id ? `<button class="ghost danger" data-action="editor-delete">Eigene Darstellung löschen</button>` : ""}
+        <span class="grow"></span>
+        <button class="ghost" data-action="editor-close">Abbrechen</button>
+        <button class="primary" data-action="editor-save">Speichern</button>
+      </div>
+    </section>`;
+  }
+
   _renderDevice(key) {
     const s = this._state;
+    if (s.editor && s.editor.key === key) return this._renderKeyEditor();
     const layout = this._layout(key);
     const info = this._catalog(key);
     const all = this._deviceBindings(key);
@@ -2458,13 +2872,20 @@ class LightLinkerPanel extends HTMLElement {
     const groups = layout.buttons
       .filter((btn) => btn.slots.length)
       .map((btn) => {
-        const rows = btn.slots
-          .map((slot) => {
-            const found = this._slotBindings(key, slot);
-            found.forEach((x) => shown.add(x.binding.id));
-            return this._renderSlotRow(key, layout, slot, found);
-          })
-          .join("");
+        const bound = [];
+        const free = [];
+        for (const slot of btn.slots) {
+          const found = this._slotBindings(key, slot);
+          found.forEach((x) => shown.add(x.binding.id));
+          (found.length ? bound : free).push({ slot, html: this._renderSlotRow(key, layout, slot, found) });
+        }
+        // a key shows what it does; the free rows wait behind "+ more"
+        if (!bound.length && free.length) bound.push(free.shift());
+        const openKey = `free-${key}-${btn.id}`;
+        const kinds = free.map((f) => this._slotText(layout, { ...f.slot, button: null }).trim()).join(", ");
+        const rows = bound.map((x) => x.html).join("") + (free.length
+          ? `<details class="more-free" data-keep="${esc(openKey)}" ${this._open?.[openKey] ? "open" : ""}><summary>+ ${esc(kinds)} belegen</summary><div class="slots">${free.map((x) => x.html).join("")}</div></details>`
+          : "");
         return `<section class="slot-group ${focus && focus !== btn.id ? "dim" : ""} ${focus === btn.id ? "focus" : ""}" data-btn="${esc(btn.id)}">
           <h4>${esc(this._buttonLabel(layout, btn.id))}</h4>
           <div class="slots">${rows}</div>
@@ -2500,6 +2921,7 @@ class LightLinkerPanel extends HTMLElement {
         </div>
         <div class="head-btns">
           ${all.length ? `<button class="ghost" data-action="setup-open" data-value="${esc(key)}">Vorlage anwenden …</button>` : ""}
+          ${key.startsWith("event_entity:") ? `<button class="ghost" data-action="editor-open" data-value="${esc(key)}">Aussehen &amp; Tasten …</button>` : ""}
           ${links.length ? `<button class="ghost danger" data-action="remove-source-all" data-value="${esc(key)}">Taster entfernen</button>` : ""}
         </div>
       </div>
@@ -2519,9 +2941,11 @@ class LightLinkerPanel extends HTMLElement {
       </div>
       ${
         links.length
-          ? `<h3 class="sec">Verknüpfungen dieses Tasters</h3>
-             <p class="hint">Eine Verknüpfung fasst Belegungen zusammen: Name, Schalter „aktiv“ (Fallback für alte Automationen) und Dashboard-Taste.</p>
-             <div class="link-rows">${links.map((l) => this._renderLinkRow(l, key)).join("")}</div>`
+          ? `<details class="advanced" data-keep="adv-links" ${this._open?.["adv-links"] ? "open" : ""}>
+               <summary>Erweitert: Name, Ein/Aus-Schalter und Dashboard-Taste</summary>
+               <p class="hint">Hier sind die Belegungen dieses Tasters zusammengefasst. Jede Zeile hat einen eigenen Schalter in Home Assistant („Light Linker …“), mit dem du sie zeitweise abschaltest, z. B. damit eine alte Automation übernimmt.</p>
+               <div class="link-rows">${links.map((l) => this._renderLinkRow(l, key)).join("")}</div>
+             </details>`
           : ""
       }
     </section>`;
@@ -2550,7 +2974,7 @@ class LightLinkerPanel extends HTMLElement {
   _renderSlotRow(key, layout, slot, found, extra = false) {
     const slotId = `${slot.button ?? ""}:${slot.event}`;
     const label = extra ? `${slot.button ? `Taste ${slot.button}, ` : "alle Tasten, "}${KIND_TEXT[slot.event] || slot.event}` : this._slotText(layout, slot);
-    const head = `<div class="slot-ev"><span class="slot-name">${esc(label)}</span><code class="raw">${esc(this._slotRaw(layout, slot))}</code></div>`;
+    const head = `<div class="slot-ev" title="${esc(this._slotRaw(layout, slot))}"><span class="slot-name">${esc(label)}</span></div>`;
     if (!found.length) {
       return `<button class="slot free" data-slot="${esc(slotId)}" data-action="slot-new" data-value="${esc(key)}" data-button="${esc(slot.button ?? "")}" data-event="${esc(slot.event)}">
         ${head}<span class="slot-arrow" aria-hidden="true">+</span><span class="slot-free">frei – belegen</span>
@@ -2618,7 +3042,7 @@ class LightLinkerPanel extends HTMLElement {
   _renderSetup() {
     const st = this._state.setup;
     const chips = this._chips(st.targets, "setup");
-    const profiles = PROFILES.filter((p) => p.id !== "motion");
+    const profiles = [...(this._isDimmer(st.key) ? [DIMMER_PROFILE] : []), ...PROFILES.filter((p) => p.id !== "motion")];
     const hasBindings = this._deviceBindings(st.key).length > 0;
     return `<div class="setup">
       <h3>${hasBindings ? "Vorlage anwenden" : "Was soll dieser Taster schalten?"}</h3>
@@ -2630,7 +3054,7 @@ class LightLinkerPanel extends HTMLElement {
         </div>
         ${(() => {
           const keys = this._setupKeys(st.key);
-          if (keys.length < 2) return "";
+          if (keys.length < 2 || st.profile === "dimmer") return "";
           const opts = [...keys.map((k) => [k.button, k.label]), [null, "alle Tasten"]];
           return `<div>
           <span class="lbl">Für welche Taste?</span>
@@ -2649,6 +3073,7 @@ class LightLinkerPanel extends HTMLElement {
         </div>
         <label><span class="lbl">Name</span><input data-scope="setup" data-bind="name" value="${esc(st.name)}" placeholder="${esc(this._targetsText(st.targets) === "kein Ziel" ? "z. B. Esstisch" : this._targetsText(st.targets))}"></label>
       </div>
+      ${this._roomPickHtml("setup")}
       <p class="hint">${hasBindings ? "Legt eine neue Verknüpfung mit allen Belegungen der Vorlage an. Bestehende Belegungen bleiben; doppelt belegte Tasten zeigt die Liste an." : "Die Vorlage belegt alle passenden Tasten auf einmal. Danach lässt sich jede Zeile einzeln ändern – oder du belegst direkt einzelne Zeilen unten."}</p>
       <div class="row-end">
         ${hasBindings ? `<button class="ghost" data-action="setup-cancel">Abbrechen</button>` : ""}
@@ -3115,6 +3540,7 @@ class LightLinkerPanel extends HTMLElement {
     };
     const sections = [
       ["Licht & Steckdose", ["light", "ramp"]],
+      ["Farbe & Effekte", ["fx"]],
       ["Tor & Rollladen", ["cover"]],
       ["Sonstiges", ["other"]],
     ];
@@ -3141,14 +3567,14 @@ class LightLinkerPanel extends HTMLElement {
     <section class="dialog" role="dialog" aria-modal="true" aria-label="Belegung bearbeiten">
       <div class="dlg-head">
         ${this._deviceSvg(layout, { size: 46, interactive: false, focus: null })}
-        <div class="pane-title"><h2>${esc(slotLabel)}</h2><p class="sub">${esc(this._keyName(dlg.key))}${dlg.slot ? ` · <code>${esc(this._slotRaw(layout, dlg.slot))}</code>` : ""}</p></div>
+        <div class="pane-title"><h2>${esc(slotLabel)}</h2><p class="sub" title="${esc(dlg.slot ? this._slotRaw(layout, dlg.slot) : "")}">${esc(this._keyName(dlg.key))}</p></div>
         <button class="icon" data-action="dlg-close" aria-label="Schließen" data-focus>×</button>
       </div>
       <div class="dlg-body">
         ${dlg.inherited ? `<p class="hint grouped">Bisher galt hier die Belegung für alle Tasten. Was du jetzt wählst, gilt nur für ${esc(this._buttonLabel(layout, this._buttonOf(layout, dlg.slot)))}; die anderen Tasten bleiben, wie sie sind.</p>` : ""}
         ${slotPicker}
         <div class="field"><span class="lbl">Was soll passieren?</span><div class="tiles">${tiles}</div>${coverWarn}</div>
-        ${b.action === "none" || b.action === "scene" ? "" : `<div class="field"><span class="lbl">Ziel</span><div class="chips">${chips}</div>${this._comboHtml("dlg-target", "Lampe, Steckdose, Tor oder Raum suchen …")}</div>`}
+        ${b.action === "none" || b.action === "scene" ? "" : `<div class="field"><span class="lbl">Ziel</span><div class="chips">${chips}</div>${this._comboHtml("dlg-target", "Lampe, Steckdose, Tor oder Raum suchen …")}${this._roomPickHtml("dlg")}</div>`}
         ${this._renderActionSettings()}
         ${belong}
       </div>
@@ -3161,6 +3587,39 @@ class LightLinkerPanel extends HTMLElement {
     </section>`;
   }
 
+  /** What lamps offer (effects, scenes, colour, segments); fetched once per lamp. */
+  _features(lights) {
+    this._feat = this._feat || {};
+    const missing = lights.filter((e) => !(e in this._feat));
+    if (!missing.length) return this._feat;
+    if (!this._featLoading) {
+      this._featLoading = true;
+      this._ws("lights/features", { entity_ids: missing })
+        .then((r) => Object.assign(this._feat, r.lights))
+        .catch(() => missing.forEach((e) => (this._feat[e] = { effects: [], color: false, white: false, segments: 0 })))
+        .finally(() => {
+          this._featLoading = false;
+          this._render();
+        });
+    }
+    return null;
+  }
+
+  _segmentPreview(seg, n) {
+    const colors = [];
+    const stops = (seg.colors || []).length ? seg.colors : [[255, 147, 41]];
+    for (let i = 0; i < n; i++) {
+      if (seg.pattern === "rainbow") colors.push(`hsl(${Math.round((i / n) * 360)} 100% 50%)`);
+      else if (seg.pattern === "solid" || stops.length === 1) colors.push(`rgb(${stops[0].join(",")})`);
+      else {
+        const f = i / Math.max(n - 1, 1);
+        const c = stops[0].map((v, k) => Math.round(v + (stops[1][k] - v) * f));
+        colors.push(`rgb(${c.join(",")})`);
+      }
+    }
+    return colors.map((c) => `<span style="background:${c}"></span>`).join("");
+  }
+
   _renderActionSettings() {
     const dlg = this._state.dlg;
     const b = dlg.b;
@@ -3170,6 +3629,48 @@ class LightLinkerPanel extends HTMLElement {
         <label><span class="lbl">Helligkeit</span><span class="row">${num("brightness_pct", b.brightness_pct, 'min="1" max="100" placeholder="zuletzt"')} %</span></label>
         <label><span class="lbl">Farbtemperatur</span><span class="row">${num("color_temp_kelvin", b.color_temp_kelvin, 'min="1000" max="10000" step="100" placeholder="unverändert"')} K</span></label>
       </div>`;
+    if (b.action === "effect" || b.action === "segments" || b.action === "color_loop") {
+      const lights = [...this._expandTargets(b.targets)].filter((e) => e.startsWith("light."));
+      const feats = this._features(lights);
+      if (!feats) return `<div class="field"><p class="hint">Frage die Lampen, was sie können …</p></div>`;
+      if (!lights.length) return `<div class="field"><p class="hint">Wähle oben die Lampen.</p></div>`;
+      if (b.action === "effect") {
+        const offer = new Map();
+        for (const e of lights) for (const o of feats[e]?.effects || []) {
+          const k = o.value.toLowerCase();
+          if (!offer.has(k)) offer.set(k, { ...o, n: 0 });
+          offer.get(k).n += 1;
+        }
+        const opts = [...offer.values()].sort((a, c) => c.n - a.n || a.value.localeCompare(c.value, "de"));
+        if (!opts.length) return `<div class="field"><p class="warn">Diese Lampen bringen keine eigenen Effekte oder Szenen mit. Für Farbwechsel nimm „Farbschleife“ oder „Farbe durchschalten“.</p></div>`;
+        return `<div class="field"><label><span class="lbl">Effekt oder Szene</span>
+          <select data-scope="dlg" data-bind="b.effect" data-rerender>
+            <option value="" ${b.effect ? "" : "selected"}>– wählen –</option>
+            ${opts.map((o) => `<option value="${esc(o.value)}" ${(b.effect || "").toLowerCase() === o.value.toLowerCase() ? "selected" : ""}>${esc(o.value)} · ${esc(o.kind)}${lights.length > 1 ? ` (${o.n} von ${lights.length})` : ""}</option>`).join("")}
+          </select></label>
+          <p class="hint">Die Liste kommt von den Lampen selbst und von ihrer Integration (z. B. Govee-Szenen). Lampen ohne diesen Effekt bleiben unverändert.</p></div>`;
+      }
+      if (b.action === "color_loop") {
+        const loop = b.loop || (b.loop = { step_s: 5, colors: [] });
+        const preset = Object.entries(LOOP_PRESETS).find(([, p]) => JSON.stringify(p.colors) === JSON.stringify(loop.colors || []))?.[0] || "rainbow";
+        const colorless = lights.filter((e) => !feats[e]?.color);
+        return `<div class="field grid2">
+          <label><span class="lbl">Farben</span><select data-action="loop-preset">${Object.entries(LOOP_PRESETS).map(([k, p]) => `<option value="${k}" ${k === preset ? "selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label>
+          <label><span class="lbl">Tempo</span><select data-scope="dlg" data-type="number" data-bind="b.loop.step_s">${[2, 3, 5, 10, 20, 30].map((v) => `<option value="${v}" ${Number(loop.step_s) === v ? "selected" : ""}>${v} s je Farbe</option>`).join("")}</select></label>
+        </div>
+        <p class="hint">Lampen mit eigener Farbschleife (z. B. Hue „colorloop“) bekommen beim Regenbogen nur einen Befehl, die anderen blenden Schritt für Schritt weich über. Nochmal drücken stoppt; Ausschalten beendet die Schleife.</p>
+        ${colorless.length ? `<p class="warn">Keine Farben: ${esc(colorless.map((e) => this._entityName(e)).join(", "))} – diese Lampen machen nicht mit.</p>` : ""}`;
+      }
+      const seg = b.segments || (b.segments = { pattern: "rainbow", colors: [[255, 0, 0], [0, 0, 255]] });
+      const count = Math.max(...lights.map((e) => feats[e]?.segments || 0), 0);
+      const n = count || 10;
+      const preview = this._segmentPreview(seg, n);
+      const pickers = seg.pattern === "rainbow" ? "" : (seg.pattern === "solid" ? [0] : [0, 1]).map((i) => `<input type="color" data-seg-color="${i}" value="${toHex((seg.colors || [])[i] || [255, 147, 41])}" aria-label="Farbe ${i + 1}">`).join("");
+      return `<div class="field"><span class="lbl">Muster</span>
+        <div class="seg wrap" role="radiogroup">${[["rainbow", "Regenbogen"], ["gradient", "Verlauf"], ["solid", "Eine Farbe"]].map(([v, l]) => `<button role="radio" aria-checked="${seg.pattern === v}" class="${seg.pattern === v ? "on" : ""}" data-action="seg-pattern" data-value="${v}">${l}</button>`).join("")}${pickers}</div>
+        <div class="segbar" aria-label="Vorschau">${preview}</div>
+        <p class="hint">${count ? `${count} Segmente erkannt. Jedes bekommt seinen Farbton.` : "Diese Lampen haben keine Segmente – sie bekommen die erste Farbe des Musters."}</p></div>`;
+    }
     if (b.action === "brightness")
       return `<div class="field"><label><span class="lbl">Helligkeit</span><span class="row">${num("brightness_pct", b.brightness_pct ?? 100, 'min="1" max="100"')} %</span></label></div>`;
     if (b.action === "scene")
@@ -3429,7 +3930,7 @@ class LightLinkerPanel extends HTMLElement {
     const d = this._state.draft;
     const chips = this._chips(d.targets, "draft");
     const placeholder = d.profile === "gate" ? "Tor suchen …" : "Ziel suchen …";
-    return `<div class="chips">${chips || `<p class="hint">Noch kein Ziel.</p>`}</div>${this._comboHtml("target", placeholder)}
+    return `<div class="chips">${chips || `<p class="hint">Noch kein Ziel.</p>`}</div>${this._comboHtml("target", placeholder)}${this._roomPickHtml("draft")}
       ${d.profile === "custom" ? `<p class="hint">Gilt für Belegungen ohne eigenes Ziel.</p>` : ""}`;
   }
 
@@ -3497,15 +3998,35 @@ class LightLinkerPanel extends HTMLElement {
           </select>
           ${m.manual_off_block === "timed" ? this._durationField("options.motion.manual_off_block_s", m.manual_off_block_s) : ""}</span></label>
         <label><span class="lbl">Pausieren, solange eingeschaltet ist</span>
-          <span class="row"><input list="block-entities" data-type="nullable" data-bind="options.motion.block_entity" value="${esc(m.block_entity || "")}" placeholder="z. B. input_boolean.film"></span>
-          <datalist id="block-entities">${Object.keys(this._hass.states)
-            .filter((e) => e.startsWith("input_boolean.") || e.startsWith("switch.light_linker"))
-            .map((e) => `<option value="${esc(e)}">`)
-            .join("")}</datalist></label>
+          <span class="row"><select data-type="nullable" data-bind="options.motion.block_entity">
+            <option value="" ${m.block_entity ? "" : "selected"}>– nie –</option>
+            ${Object.keys(this._hass.states)
+              .filter((e) => /^(input_boolean|switch|binary_sensor)\./.test(e) && !e.startsWith("switch.light_linker"))
+              .sort((a, b) => this._entityName(a).localeCompare(this._entityName(b), "de"))
+              .map((e) => `<option value="${esc(e)}" ${m.block_entity === e ? "selected" : ""}>${esc(this._entityName(e))}</option>`)
+              .join("")}
+          </select></span>
+          <span class="hint">z. B. ein Helfer „Filmabend“: solange er an ist, schaltet der Melder nichts.</span></label>
       </div>
       <label class="inline"><input type="checkbox" data-bind="options.motion.only_off" ${m.only_off ? "checked" : ""}> Nur ausschalten, nie automatisch einschalten</label>
       <label class="inline"><input type="checkbox" data-bind="options.motion.calibrate" data-rerender ${m.calibrate !== false ? "checked" : ""}> Nachlauf an das Verhalten der Melder anpassen (lernt, wie lange sie „Bewegung“ selbst halten)</label>
     </section>`;
+  }
+
+  _renderDaylight(o) {
+    const d = o.daylight || (o.daylight = { enabled: false, warm_k: 2200, cold_k: 4500, follow: false });
+    const num = (path, value, attrs) => `<input type="number" data-type="number" data-bind="options.daylight.${path}" value="${esc(value ?? "")}" ${attrs}>`;
+    return `<div class="daylight">
+      <label class="check"><input type="checkbox" data-bind="options.daylight.enabled" data-rerender ${d.enabled ? "checked" : ""}>
+        <span><b>Weißton nach Tageszeit</b> – beim Einschalten warm am Abend und in der Nacht, kühler am Tag (nach dem Sonnenstand).</span></label>
+      ${d.enabled ? `<div class="row wrap">
+        <label>Nachts ${num("warm_k", d.warm_k, 'min="1500" max="6500" step="100"')} K</label>
+        <label>Mittags ${num("cold_k", d.cold_k, 'min="2000" max="9000" step="100"')} K</label>
+        <div class="kbar" aria-hidden="true" style="background:linear-gradient(90deg,${kelvinCss(d.warm_k)},${kelvinCss(d.cold_k)},${kelvinCss(d.warm_k)})"></div>
+      </div>
+      <label class="check"><input type="checkbox" data-bind="options.daylight.follow" ${d.follow ? "checked" : ""}>
+        <span>Eingeschaltete Lampen alle 5 Minuten sanft nachführen – bis jemand Farbe oder Helligkeit von Hand ändert.</span></label>` : ""}
+    </div>`;
   }
 
   _renderOptions() {
@@ -3520,6 +4041,7 @@ class LightLinkerPanel extends HTMLElement {
             <option value="all_on" ${o.toggle_mode === "all_on" ? "selected" : ""}>nur wenn alle an → aus</option>
           </select></label>
         <label>Einschalthelligkeit ${num("on_brightness_pct", o.on_brightness_pct, 'min="1" max="100" placeholder="zuletzt"')} %</label>
+        ${this._renderDaylight(o)}
         <label title="Lampen, die sich auf fast unsichtbare Helligkeit zurückgesetzt haben (z. B. 1 %), schalten mit der Einschalthelligkeit (sonst 100 %) ein. 0 = aus.">Nicht dunkler einschalten als ${num("min_on_pct", o.min_on_pct, 'min="0" max="50"')} %</label>
         <label>Farbtemperatur ${num("on_color_temp_kelvin", o.on_color_temp_kelvin, 'min="1000" max="10000" step="100" placeholder="unverändert"')} K</label>
         <label>Übergang ${num("transition", o.transition, 'min="0" max="10" step="0.1"')} s</label>
@@ -3621,7 +4143,7 @@ const STYLES = `
   .ghost { min-height: 40px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--ll-line); background: none; cursor: pointer; font-size: 14px; }
   .ghost:hover { border-color: var(--ll-accent); }
   .device-body { display: flex; flex-wrap: wrap; gap: 28px; margin-top: 18px; align-items: flex-start; container-type: inline-size; }
-  @container (max-width: 560px) { .device-fig { flex-basis: 100%; position: static; } }
+  @container (max-width: 680px) { .device-fig { flex-basis: 100%; position: static; } }
   .device-fig { margin: 0; flex: 0 0 210px; display: flex; flex-direction: column; align-items: center; gap: 10px; position: sticky; top: 12px; }
   .device-fig figcaption { font-size: 12px; color: var(--secondary-text-color); text-align: center; line-height: 1.4; }
   svg.device { overflow: visible; }
@@ -3766,6 +4288,43 @@ const STYLES = `
   .chip.grp { border-color: var(--ll-accent); }
   .ev.grp { border-color: var(--ll-accent); }
   .ev.off { opacity: .55; text-decoration: line-through; }
+  details.more-free > summary { cursor: pointer; font-size: 13px; color: var(--ll-accent); padding: 6px 2px; list-style: none; }
+  details.more-free > summary::-webkit-details-marker { display: none; }
+  details.advanced { margin-top: 24px; border-top: 1px solid var(--ll-line); padding-top: 8px; }
+  details.advanced > summary { cursor: pointer; font-size: 15px; font-weight: 500; padding: 8px 0; }
+  .forms { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+  .form { display: grid; justify-items: center; gap: 4px; padding: 8px; border-radius: 10px; border: 1px solid var(--ll-line); background: none; cursor: pointer; color: inherit; }
+  .form small { font-size: 12px; line-height: 1.3; text-align: center; }
+  .form.on { border-color: var(--ll-accent); background: var(--ll-soft); }
+  .editor-body { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
+  .editor-side { flex: 1 1 300px; display: grid; gap: 10px; }
+  .editor-side label { display: grid; gap: 4px; }
+  .editor-side input { min-height: 40px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--ll-line); background: var(--ll-card); color: inherit; font-size: 16px; }
+  .teach-list { display: grid; gap: 6px; }
+  .teach { display: grid; grid-template-columns: 7em 1fr auto; gap: 6px 10px; align-items: center; padding: 8px 10px; border: 1px dashed var(--ll-line); border-radius: 8px; }
+  .teach.done { border-style: solid; border-color: var(--ll-accent); }
+  .teach select { grid-column: 1 / -1; min-height: 36px; border-radius: 8px; border: 1px solid var(--ll-line); background: var(--ll-card); color: inherit; }
+  .t-raw code { font-size: 12px; }
+  .roompick { margin-top: 8px; border: 1px solid var(--ll-accent); border-radius: 10px; padding: 10px; background: var(--ll-card); display: grid; gap: 8px; }
+  .rp-head { display: flex; align-items: center; gap: 8px; }
+  .rp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 6px; }
+  .rp-row { display: grid; grid-template-columns: 22px 1fr; align-items: center; gap: 2px 8px; text-align: left; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--ll-line); background: none; cursor: pointer; font-size: 14px; color: inherit; min-height: 44px; }
+  .rp-name { overflow-wrap: anywhere; }
+  .rp-row small { grid-column: 2; color: var(--secondary-text-color); font-size: 12px; }
+  .rp-row .box { grid-row: 1 / span 2; width: 20px; height: 20px; border-radius: 5px; border: 1.5px solid var(--ll-line); display: grid; place-items: center; font-size: 14px; color: #fff; }
+  .rp-row.on { border-color: var(--ll-accent); background: var(--ll-soft); }
+  .rp-row.on .box { background: var(--ll-accent); border-color: var(--ll-accent); }
+  .chip-edit { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; padding: 0; }
+  .segbar { display: flex; height: 22px; border-radius: 6px; overflow: hidden; margin-top: 8px; border: 1px solid var(--ll-line); }
+  .segbar span { flex: 1; }
+  .seg input[type=color] { width: 44px; height: 40px; border: 1px solid var(--ll-line); border-radius: 8px; padding: 2px; background: none; }
+  .daylight { grid-column: 1 / -1; display: grid; gap: 6px; }
+  .options .grid .daylight label.check { display: flex; flex-direction: row; flex-wrap: nowrap; align-items: flex-start; gap: 8px; }
+  .options .grid .daylight label.check > span { flex: 1 1 auto; min-width: 0; }
+  .options .grid .daylight .row.wrap label { display: flex; align-items: center; gap: 6px; }
+  .options .grid .daylight input[type=number] { width: 90px; }
+  .daylight .row.wrap { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  .kbar { flex: 1 1 160px; height: 14px; border-radius: 7px; border: 1px solid var(--ll-line); }
   label.check { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; margin: 8px 0; line-height: 1.4; cursor: pointer; }
   label.check input { margin-top: 3px; }
   .roomhint { margin: 8px 0; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--ll-accent); background: var(--ll-card); font-size: 14px; line-height: 1.4; }
@@ -3906,7 +4465,7 @@ const STYLES = `
 // An open Home Assistant tab may still hold an older version of this panel
 // (HA was restarted after an update without reloading the page). A custom
 // element cannot be defined twice, so reload the page once to get the new one.
-const LL_VERSION = "0.7.0";
+const LL_VERSION = "0.8.0";
 const existing = customElements.get("light-linker-panel");
 if (!existing) {
   LightLinkerPanel.version = LL_VERSION;
