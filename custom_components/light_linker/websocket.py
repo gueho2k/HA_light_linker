@@ -51,6 +51,9 @@ def async_register(hass: HomeAssistant) -> None:
         ws_external_set,
         ws_links_dedupe,
         ws_groups_list,
+        ws_light_features,
+        ws_devices_save,
+        ws_devices_delete,
         ws_sources_alias,
         ws_groups_save,
         ws_groups_delete,
@@ -143,6 +146,55 @@ def ws_sources_alias(hass: HomeAssistant, connection: websocket_api.ActiveConnec
         return
     engine.async_set_alias(msg["source"], (msg.get("name") or "").strip() or None)
     connection.send_result(msg["id"])
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/devices/save", vol.Required("device"): dict})
+@websocket_api.require_admin
+@callback
+def ws_devices_save(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Save a remote drawn in the Tastereditor."""
+    if (engine := _engine(hass, connection, msg["id"])) is None:
+        return
+    try:
+        device = engine.async_save_device(msg["device"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    connection.send_result(msg["id"], {"device": device})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/devices/delete", vol.Required("device_id"): str})
+@websocket_api.require_admin
+@callback
+def ws_devices_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Remove a drawn remote."""
+    if (engine := _engine(hass, connection, msg["id"])) is None:
+        return
+    engine.async_delete_device(msg["device_id"])
+    connection.send_result(msg["id"], {})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): f"{DOMAIN}/lights/features", vol.Required("entity_ids"): [str]}
+)
+@websocket_api.require_admin
+@callback
+def ws_light_features(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """What the given lamps offer: effects and device scenes, colour, white tone, segments."""
+    if (engine := _engine(hass, connection, msg["id"])) is None:
+        return
+    from .effects import can_color, can_white  # noqa: PLC0415
+
+    result = {}
+    for entity_id in msg["entity_ids"]:
+        state = hass.states.get(entity_id)
+        result[entity_id] = {
+            "effects": engine.effects.options_for(entity_id),
+            "color": can_color(state),
+            "white": can_white(state),
+            "segments": len(engine.effects.segments_of(entity_id)),
+        }
+    connection.send_result(msg["id"], {"lights": result})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/groups/list"})
@@ -398,13 +450,14 @@ def ws_sources_list(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         src["buttons"] = buttons
         src["model"] = device.model if device else None
         src["manufacturer"] = device.manufacturer if device else None
-        src["layout"] = describe(library, device, Adapter(src["adapter"]), src["event_types"], buttons)
+        src["layout"] = describe(library, device, Adapter(src["adapter"]), src["event_types"], buttons, key)
     illuminance = [
         {"entity_id": st.entity_id, "name": st.name, "area_id": _area_of(ent_reg.async_get(st.entity_id), dev_reg)}
         for st in hass.states.async_all("sensor")
         if st.attributes.get("device_class") == "illuminance"
     ]
-    connection.send_result(msg["id"], {"sources": sources, "illuminance": illuminance})
+    custom = list(engine.store.custom_devices.values()) if engine else []
+    connection.send_result(msg["id"], {"sources": sources, "illuminance": illuminance, "custom_devices": custom})
 
 
 def _occupancy_sources(

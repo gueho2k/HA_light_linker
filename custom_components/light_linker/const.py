@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Final
 
 DOMAIN: Final = "light_linker"
-VERSION: Final = "0.7.0"
+VERSION: Final = "0.8.0"
 
 STORAGE_KEY: Final = "light_linker.links"
 STORAGE_VERSION: Final = 1
@@ -126,6 +126,9 @@ class ActionType(StrEnum):
     CYCLE_COLOR_TEMP = "cycle_color_temp"
     CYCLE_COLOR = "cycle_color"
     SCENE = "scene"
+    EFFECT = "effect"
+    COLOR_LOOP = "color_loop"
+    SEGMENTS = "segments"
     COVER_TOGGLE = "cover_toggle"
     COVER_OPEN = "cover_open"
     COVER_CLOSE = "cover_close"

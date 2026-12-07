@@ -9,7 +9,7 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, callback
 from homeassistant.util import dt as dt_util
 
-from ..const import MAX_EVENT_AGE_S, Adapter
+from ..const import MAX_EVENT_AGE_S, Adapter, EventKind
 from ..models import NormalizedEvent
 from .base import StateTrackingAdapter
 from .device_maps import has_release, normalize
@@ -59,9 +59,19 @@ class EventEntityAdapter(StateTrackingAdapter):
         event_types = attrs.get("event_types") or ()
         button, kind, direction = normalize(str(raw_type), attrs.get("button"), event_types)
         entity_id = new_state.entity_id
-        if button is None and (group := key_group(self._hass, entity_id)):
+        group = key_group(self._hass, entity_id)
+        if button is None and group:
             # Matter remote: one entity per key, shown as one remote
             entity_id, button = group[0], group[1]
+        release = has_release(event_types)
+        # a remote drawn in the Tastereditor maps its raw events itself
+        primary = group[0] if group else new_state.entity_id
+        if mapped := self._engine.library.custom_event(
+            f"{self.adapter}:{primary}", new_state.entity_id, str(raw_type)
+        ):
+            entity_id = primary
+            button, kind, direction = mapped[0], EventKind(mapped[1]), None
+            release = mapped[2]
 
         self._engine.async_learn_candidate(
             adapter=self.adapter,
@@ -69,6 +79,7 @@ class EventEntityAdapter(StateTrackingAdapter):
             button=button,
             raw_type=str(raw_type),
             kind=kind,
+            raw_entity=new_state.entity_id,
         )
         if kind is None:
             return
@@ -81,7 +92,7 @@ class EventEntityAdapter(StateTrackingAdapter):
                 kind=kind,
                 direction=direction,
                 raw_type=str(raw_type),
-                has_release=has_release(event_types),
+                has_release=release,
                 fired_at=fired_at,
             )
         )

@@ -41,8 +41,18 @@ def load_library() -> list[dict[str, Any]]:
     return result
 
 
-def match(library: list[dict[str, Any]], device: dr.DeviceEntry | None) -> dict[str, Any] | None:
-    """The library entry for a device (longest matching model text wins)."""
+def match(
+    library: list[dict[str, Any]], device: dr.DeviceEntry | None, source_key: str | None = None
+) -> dict[str, Any] | None:
+    """The library entry for a device.
+
+    A remote the user drew for exactly this source wins, then the longest
+    matching model text.
+    """
+    if source_key:
+        for entry in library:
+            if source_key in entry.get("sources", []):
+                return entry
     if device is None:
         return None
     texts = " ".join(
@@ -150,9 +160,10 @@ def describe(
     adapter: Adapter,
     event_types: list[str],
     buttons: list[str],
+    source_key: str | None = None,
 ) -> dict[str, Any]:
     """Drawing, slots and behaviour of one source for the panel."""
-    entry = match(library, device) if adapter in (Adapter.EVENT_ENTITY, Adapter.ZHA) else None
+    entry = match(library, device, source_key) if adapter in (Adapter.EVENT_ENTITY, Adapter.ZHA) else None
     if entry is not None:
         layout_buttons = []
         for btn in entry["buttons"]:
@@ -175,6 +186,7 @@ def describe(
             )
         return {
             "library": entry["id"],
+            "custom": bool(entry.get("custom")),
             "model_name": entry["name"],
             "frame": entry["frame"],
             "buttons": layout_buttons,
@@ -249,7 +261,28 @@ class DeviceLibrary:
         """Initialize."""
         self.hass = hass
         self.entries: list[dict[str, Any]] = []
+        self.custom: list[dict[str, Any]] = []
+        self.builtin: list[dict[str, Any]] = []
 
     async def async_load(self) -> None:
         """Load the device files in the executor."""
-        self.entries = await self.hass.async_add_executor_job(load_library)
+        self.builtin = await self.hass.async_add_executor_job(load_library)
+        self.entries = [*self.custom, *self.builtin]
+
+    def set_custom(self, custom: list[dict[str, Any]]) -> None:
+        """Remotes drawn by the user come before the built-in ones."""
+        self.custom = [{**c, "custom": True} for c in custom]
+        self.entries = [*self.custom, *getattr(self, "builtin", [])]
+
+    def custom_event(self, source_key: str, raw_entity: str, raw: str) -> tuple[str, str, bool] | None:
+        """(button, kind, has release) of a raw event for a user-drawn remote, if it maps it."""
+        for entry in self.custom:
+            if source_key not in entry.get("sources", []):
+                continue
+            events = entry.get("events") or {}
+            found = events.get(f"{raw_entity}|{raw}") or events.get(raw)
+            if found:
+                button, _, kind = found.partition(":")
+                release = any(v.endswith(":hold_end") for v in events.values())
+                return button, kind, release
+        return None

@@ -7,3 +7,5 @@ Home-Assistant-Custom-Integration (Domain `light_linker`), Oberfläche auf Deuts
 - Tests: `pip install -r requirements_test.txt`, dann `pytest -q`.
 - Version immer an drei Stellen gleich setzen: `manifest.json`, `const.py` (`VERSION`), `light-linker-panel.js` (`LL_VERSION`), dazu Abschnitt „Neu in x.y.z“ in `README.md`.
 - Der Nutzer installiert manuell (ZIP mit `custom_components/`, `README.md`, `hacs.json`) oder über HACS als benutzerdefiniertes Repository.
+- Effekte, Farbschleife, Segmente, Tageszeit: `effects.py` (Grundsatz: was Lampe/Integration kann, nutzen; Fehlendes ergänzen).
+- Eigene Tasterdarstellungen (Tastereditor) liegen im Store (`custom_devices`), nicht in `devices/`; Zuordnung Rohmeldung → `taste:art` in `events`.

@@ -70,6 +70,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LightLinkerConfigEntry) 
     await store.async_load()
     engine = Engine(hass, entry, store)
     await engine.library.async_load()
+    engine.library.set_custom(list(store.custom_devices.values()))
     entry.runtime_data = engine
     hass.data[DATA_ENGINE] = engine
 
