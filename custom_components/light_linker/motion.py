@@ -160,12 +160,17 @@ class MotionController:
         elif state == MotionState.BLOCKED and self.opts["manual_off_block"] == "until_empty":
             self._start_timer(self.opts["off_delay_s"], self._unblock)
 
-    def _manual_delay(self) -> int | None:
+    def _manual_delay(self, *, after_motion: bool = True) -> int | None:
+        """Run-on of a light switched on by hand.
+
+        after_motion: counted from "no motion", the sensor's own hold is taken
+        off. Switched on by hand without any motion, the full time counts.
+        """
         # "only off": light switched on by hand goes off like an automatic one
-        if self.opts["only_off"]:
-            return self.runout(self.opts["off_delay_s"])
-        wanted = self.opts["manual_off_delay_s"]
-        return None if wanted is None else self.runout(wanted)
+        wanted = self.opts["off_delay_s"] if self.opts["only_off"] else self.opts["manual_off_delay_s"]
+        if wanted is None:
+            return None
+        return self.runout(wanted) if after_motion else wanted
 
     def runout(self, wanted_s: int) -> int:
         """Timer after "no motion" for a run-on counted from the last motion."""
@@ -238,7 +243,7 @@ class MotionController:
         self._cancel_timer()
         if now_on:
             self._set_state(MotionState.MANUAL)
-            if not self.occupied and (delay := self._manual_delay()) is not None:
+            if not self.occupied and (delay := self._manual_delay(after_motion=False)) is not None:
                 self._start_timer(delay, self._manual_off)
             self.engine.async_record_motion(self.link, "manual_on")
             return

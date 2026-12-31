@@ -152,7 +152,32 @@ def test_long_pauses_do_not_stretch_runout(hass, monkeypatch) -> None:
     gap = [9, 2, 14, 21, 554, 2, 2, 4, 21, 23, 233, 586, 424, 3, 7, 39, 46, 4, 90, 104, 98, 575, 185, 174, 206, 128, 51, 174, 181, 117]
     _feed(cal, monkeypatch, "binary_sensor.h_eg_k_bewegungsmelder", list(zip(on, gap)))
     info = cal.info("binary_sensor.h_eg_k_bewegungsmelder")
-    assert 15 <= info["hold_s"] <= 22
+    assert 8 <= info["hold_s"] <= 11  # the bare hold of a Hue sensor is 10 s
     timer, detail = cal.runout(["binary_sensor.h_eg_k_bewegungsmelder"], 30)
-    assert 8 <= timer <= 15
+    assert 19 <= timer <= 22
     assert detail["earliest_s"] == 30 or detail["earliest_s"] <= 35
+
+
+async def test_hand_on_without_motion_gets_full_time(hass, room, hass_ws_client, monkeypatch) -> None:
+    """Switched on by hand while the sensor sees nobody: the full time counts, not time minus hold."""
+    monkeypatch.setattr("custom_components.light_linker.motion.ECHO_S", -1)
+    calls = room
+    hass.data[DATA_ENGINE].calibration = SensorCalibration(hass, {PIR: {"on": [15] * 8, "gap": []}}, lambda: None)
+    await create(hass_ws_client, hass, kitchen(manual_off_delay_s=20))
+    hass.states.async_set(LAMP, "on", context=Context())
+    await _settle(hass)
+    assert (await status(hass_ws_client, hass))["state"] == "manual"
+    later(hass, 12)
+    await hass.async_block_till_done()
+    assert not calls
+    later(hass, 25)
+    await hass.async_block_till_done()
+    assert [c.service for c in calls] == ["turn_off"]
+
+
+def test_hold_is_the_bare_hold_after_long_stays(hass, monkeypatch) -> None:
+    """Many long stays must not raise the learned hold and so shorten the run-on."""
+    cal = SensorCalibration(hass, {}, lambda: None)
+    _feed(cal, monkeypatch, "binary_sensor.hue", [(d, 20) for d in (10, 300, 60, 15, 10, 700, 28, 18, 43, 10, 15, 240)])
+    assert cal.info("binary_sensor.hue")["hold_s"] == 10
+    assert cal.runout(["binary_sensor.hue"], 20)[0] == 10

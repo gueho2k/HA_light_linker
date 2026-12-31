@@ -6,7 +6,9 @@ for one to three minutes and is blind in between. Light Linker watches every
 sensor it uses and learns two figures:
 
 hold_s   How long the sensor keeps "motion" at least (its built-in run-on).
-         Taken as the lower quartile of the measured on-periods.
+         Taken from the shortest measured on-periods (10 % quantile): only an
+         on-period with a single motion shows the bare hold, longer ones
+         contain further motion.
 gap_s    Pauses between two detections (kept for information only: a sensor
          cannot tell a short pause of somebody sitting still from somebody
          leaving and coming back, so pauses must not stretch the run-on).
@@ -27,6 +29,7 @@ from homeassistant.util import dt as dt_util
 
 SAMPLES = 40
 MIN_ON_SAMPLES = 5
+HOLD_QUANTILE = 0.1
 MIN_GAP_SAMPLES = 3
 GAP_LIMIT_S = 600  # a longer pause means the room was empty
 MIN_RUNOUT_S = 5
@@ -41,6 +44,11 @@ def _quantile(values: list[float], q: float) -> float:
     low = int(pos)
     high = min(low + 1, len(ordered) - 1)
     return ordered[low] + (ordered[high] - ordered[low]) * (pos - low)
+
+
+def _hold(on: list[float]) -> float:
+    """Bare hold of a sensor; at least the second shortest, so one blip does not count."""
+    return _quantile(on, max(HOLD_QUANTILE, 1 / (len(on) - 1)))
 
 
 class SensorCalibration:
@@ -87,7 +95,7 @@ class SensorCalibration:
         gap = list(self._gap.get(entity_id, ()))
         return {
             "samples": len(on),
-            "hold_s": round(_quantile(on, 0.25)) if len(on) >= MIN_ON_SAMPLES else None,
+            "hold_s": round(_hold(on)) if len(on) >= MIN_ON_SAMPLES else None,
             "gap_s": round(_quantile(gap, 0.8)) if len(gap) >= MIN_GAP_SAMPLES else None,
             "needed": MIN_ON_SAMPLES,
         }

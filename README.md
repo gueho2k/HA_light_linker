@@ -2,7 +2,12 @@
 
 # Light Linker
 
-Verknüpft Taster und Schalter mit Lampen, Steckdosen und Garagentoren, dazu Bewegungs- und Präsenzmelder – ohne Automationen oder Node-RED-Flows. Version 0.8.0.
+Verknüpft Taster und Schalter mit Lampen, Steckdosen und Garagentoren, dazu Bewegungs- und Präsenzmelder – ohne Automationen oder Node-RED-Flows. Version 0.8.1.
+
+## Neu in 0.8.1
+
+- **Von Hand eingeschaltetes Licht ging zu früh aus.** Wer das Licht am Schalter einschaltete, ohne dass der Melder Bewegung sah, bekam nur den Rest-Nachlauf (oft 5 s). Jetzt gilt die volle eingestellte Zeit ab dem Einschalten.
+- **Nachlauf schwankt nicht mehr.** Die Haltezeit eines Melders wird aus den kürzesten Bewegungsphasen gelernt. Bisher zählten lange Aufenthalte mit, dadurch wurde der Nachlauf nach „keine Bewegung“ zeitweise zu kurz.
 
 ## Neu in 0.8.0
 
